@@ -77,6 +77,22 @@ exactly the files it created, and the router returns the result.
   the worker is unreachable; `/battle` returns 503 instead. Video operations
   cannot have a local fallback (no ffmpeg in the API).
 
+### 3.1 Encoder / filter availability (checked 2026-12-18)
+
+| Feature | Encoder / Filter | Available | Notes |
+|---------|------------------|-----------|-------|
+| VP8     | `libvpx`         | ✅        |       |
+| VP9     | `libvpx-vp9`     | ✅        |       |
+| HEVC    | `libx265`        | ✅        |       |
+| AV1 (aom) | `libaom-av1`   | ✅        | slow; use fast preset for dev |
+| AV1 (svt) | `libsvtav1`    | ✅        | faster than aom |
+| VMAF    | `libvmaf` / `vmaf` | ❌      | **MISSING** – open issue for Ex 2–3 |
+
+> **Open issue:** `libvmaf` / `vmaf` filter is not available in the Debian ffmpeg build.
+> If exercises 2–3 need VMAF, the Dockerfile must be changed (e.g., compile ffmpeg with
+> `--enable-libvmaf` or use a different base image). For now, do not add VMAF-dependent
+> endpoints; use PSNR/SSIM via the existing `/metrics` worker operation.
+
 ## 4. Security and limits in place (new endpoints must respect them)
 
 API (`app/limits.py`, `app/errors.py`, `app/main.py`):
@@ -169,6 +185,28 @@ so either can delete the other's files in `/data`). Limits: api 1.5 GB / 2 CPU /
   container or mock the worker.
 
 ## 7. Workflow rules for the agent (keep each task fast)
+
+1. Tests check the **effect**, not just codec/size. Visual outputs are looked at by a human,
+   and a frame or GIF goes in `docs/screenshots/`.
+2. After `git pull`, always `docker compose up --build -d` before testing.
+3. At the end of every task, list every file changed, including anything outside
+   the task; never claim a fix that isn't in the diff.
+4. After every exercise, append to `docs/agent_incidents.md`: iterations needed,
+   bugs the agent introduced, wrong claims or moments it got lost, with commit hashes.
+   This feeds P2 exercise 9 (AI_EVALUATION.md).
+5. Human-only parts, never written by the AI, only left as placeholders:
+   the exercise 3 analysis (when is AV1 worth it?) and the exercise 10 one-page reflection.
+6. Every exercise saves evidence in `docs/` (half of each exercise's grade is evidence).
+7. Long encodes (AV1, ladders): develop on short clips with fast presets; the full
+   20 s BBB only for final measurements. Long jobs must not block the API.
+8. Agent-log names: `docs/agent_logs/exNN_<name>_<agent>_log.md`.
+9. Windows: `curl.exe` in all examples.
+10. Log handling: keep `PROMPTS.md` for the structured summary (prompts, log link,
+    verification, manual fixes), and save one clean raw session log per exercise/task
+    in `docs/agent_logs/exNN_<name>_<agent>_log.md` (no need to save minor retries/typos
+    separately). Before finishing the task, remind me to save/export the session log
+    (and if a log file is passed or available in the workspace/export path, validate
+    its naming and link it in `PROMPTS.md`).
 
 - Log the user's prompt **verbatim** in `PROMPTS.md` under the right exercise.
 - Rebuild only the image that changed (`docker compose build api` or `ffmpeg`).

@@ -7,13 +7,38 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 ## Exercise 1
 
 **Prompt(s):**
+> Exercise 1, improved setup:
+> First save a copy of the current AI_CONTEXT.md as docs/ai_context_s2.md, so the before/after is visible.
+> Read AI_CONTEXT.md, AGENTS.md and the code, and fix anything in AI_CONTEXT.md that no longer matches the code.
+> Run in the worker: ffmpeg -encoders and ffmpeg -filters, and record which of libvpx (VP8), libvpx-vp9, libx265, libaom-av1 / libsvtav1 and libvmaf are available. If any is missing, write it in AI_CONTEXT.md as an open issue for exercises 2-3; don't change the Dockerfile yet.
+> Add these rules to AI_CONTEXT.md, keeping it concise:
+> 1. Tests check the effect, not just codec/size. Visual outputs are looked at by a human, and a frame or GIF goes in docs/screenshots/.
+> 2. After git pull, always docker compose up --build -d before testing.
+> 3. At the end of every task, list every file changed, including anything outside the task; never claim a fix that isn't in the diff.
+> 4. After every exercise, append to docs/agent_incidents.md: iterations needed, bugs the agent introduced, wrong claims or moments it got lost, with commit hashes. This feeds P2 exercise 9 (AI_EVALUATION.md).
+> 5. Human-only parts, never written by the AI, only left as placeholders: the exercise 3 analysis (when is AV1 worth it?) and the exercise 10 one-page reflection.
+> 6. Every exercise saves evidence in docs/ (half of each exercise's grade is evidence).
+> 7. Long encodes (AV1, ladders): develop on short clips with fast presets; the full 20 s BBB only for final measurements. Long jobs must not block the API.
+> 8. Agent-log names: docs/agent_logs/exNN_<name>_<agent>_log.md.
+> 9. Windows: curl.exe in all examples.
+> 10. Log handling: keep PROMPTS.md for the structured summary (prompts, log link, verification, manual fixes), and save one clean raw session log per exercise/task in docs/agent_logs/exNN_<name>_<agent>_log.md (no need to save minor retries/typos separately). Before finishing the task, remind me to save/export the session log (and if a log file is passed or available in the workspace/export path, validate its naming and link it in PROMPTS.md).
+> Create two reusable opencode custom commands, in the folder opencode really uses for them (check opencode's documentation or our config, don't guess): "new-exercise" (our routine: worker operation + client method + router + tests + live check + evidence + PROMPTS.md + incident log + proposed commit, plus the log-handling reminder) and "handin-check" (placeholders, TODO, broken links, full test suite, every exercise in PROMPTS.md complete). Try each once and show me the output.
+> Write docs/agent_setup_changes.md: a table before vs after, and the S2 problem or P2 need behind each change.
+> Log the prompt in PROMPTS.md under Exercise 1, list the changed files, propose the commit "docs (p2-ex1): improved agent setup" and wait for my OK.
+> Then STOP: the first real task comes in a separate prompt.
 
 **Agent log:**
-- 
+- [Full agent conversation for exercise 1](docs/agent_logs/ex01_improved_setup_opencode_log.md)
 
 **Verification:**
+- Encoder check: `libvpx` ✅, `libvpx-vp9` ✅, `libx265` ✅, `libaom-av1` ✅, `libsvtav1` ✅, `libvmaf` ❌ (recorded as open issue in AI_CONTEXT.md §3.1)
+- AI_CONTEXT.md updated with 10 new rules + encoder availability table
+- Created `.opencode/command/new-exercise.md` and `.opencode/command/handin-check.md`
+- Created `docs/ai_context_s2.md` (copy of original), `docs/agent_setup_changes.md` (before/after table)
+- PROMPTS.md updated with this exercise's prompt and log link
 
 **Manual fixes:**
+- None (all changes made by agent as instructed)
 
 ---
 
