@@ -123,6 +123,29 @@ BBB_AUDIO_TRACKS = (
 # operation: 15 + 90 + 3 x 30 + 30 = 225 s (the API client waits longer).
 BBB_STEP_TIMEOUT_S = 30
 
+# POST /video/encode (P2 Ex 2): encode a segment of a source video with
+# a target codec (VP8, VP9, HEVC, AV1). The codec is validated against
+# the worker's cached availability (GET /codecs). The output container
+# is fixed per codec: WebM for VP8/VP9, MP4 for HEVC and AV1.
+# Encoder settings are kept simple and fixed per codec for reproducibility.
+VIDEO_ENCODE_DURATION_MIN_S, VIDEO_ENCODE_DURATION_MAX_S = 1, 30
+VIDEO_ENCODE_MAX_OUTPUT_BYTES = 200 * 1024 * 1024
+
+# Codec-specific settings: (encoder_name, output_suffix, extra_ffmpeg_args)
+# av1_aom is slow; use a faster preset for development. av1_svt is faster.
+# VP8/VP9: libvpx / libvpx-vp9 with -crf and -b:v for quality/size balance.
+# HEVC: libx265 with -preset veryfast -crf 28 (similar quality to x264 CRF 23).
+# AV1 (aom): libaom-av1 with -cpu-used 4 (faster), -crf 35.
+# AV1 (svt): libsvtav1 with -preset 10 (fastest), -crf 40 (faster for dev).
+# NOTE: AV1 encoders are very slow; for testing use short durations and fast presets.
+_ENCODE_CODEC_OPTS = {
+    "vp8": ("libvpx", ".webm", ["-crf", "30", "-b:v", "1M", "-deadline", "good", "-cpu-used", "2"]),
+    "vp9": ("libvpx-vp9", ".webm", ["-crf", "30", "-b:v", "1M", "-deadline", "good", "-cpu-used", "2"]),
+    "hevc": ("libx265", ".mp4", ["-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p"]),
+    "av1_aom": ("libaom-av1", ".mp4", ["-cpu-used", "4", "-crf", "35", "-pix_fmt", "yuv420p"]),
+    "av1_svt": ("libsvtav1", ".mp4", ["-preset", "10", "-crf", "40", "-pix_fmt", "yuv420p"]),
+}
+
 # GET /version: the version token from the first line of `ffmpeg -version`
 # ("ffmpeg version 5.1.6-0+deb12u1 Copyright ..."). Only a short token made of
 # these characters is ever sent back, never ffmpeg's raw output (Ex 10, H).
@@ -365,6 +388,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._handle_video_audio_tracks(data)
         elif path == "/video/bbb-container":
             self._handle_video_bbb_container(data)
+        elif path == "/video/encode":
+            self._handle_video_encode(data)
         else:
             self._send_error(404, f"Unknown endpoint: {path}")
 
@@ -1255,6 +1280,71 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             logger.warning("unexpected pix_fmt from ffprobe: %r", info["pix_fmt"][:32])
             return None
         return info
+
+    def _handle_video_encode(self, data):
+        """Encode a segment of a source video with a target codec (P2 Ex 2).
+
+        Input: {"input_video": name in VIDEOS_DIR, "output_file": name in DATA_DIR
+        (extension fixed by codec: .webm for VP8/VP9, .mp4 for HEVC/AV1),
+        "codec": one of vp8, vp9, hevc, av1_aom, av1_svt,
+        "start": int seconds (default 0), "duration": int seconds (default 10, max 30)}.
+
+        The codec is validated against the worker's cached availability
+        (GET /codecs). Only available codecs are accepted. The encoder
+        settings are fixed per codec for reproducibility.
+        """
+        codec = data.get("codec")
+        if not isinstance(codec, str) or codec not in _ENCODE_CODEC_OPTS:
+            self._send_error(400, f"codec must be one of {', '.join(_ENCODE_CODEC_OPTS.keys())}")
+            return
+
+        # Check if the codec is available (from cached detection)
+        codecs_cache = get_codecs()
+        if not codecs_cache["codecs"].get(codec, False):
+            self._send_error(400, f"codec '{codec}' is not available in this worker")
+            return
+
+        encoder, out_suffix, extra_args = _ENCODE_CODEC_OPTS[codec]
+
+        start = self._int_param({"start": data.get("start", 0)}, "start",
+                                0, VIDEO_START_MAX_S)
+        if start is None:
+            return
+        duration = self._int_param({"duration": data.get("duration", 10)}, "duration",
+                                   VIDEO_ENCODE_DURATION_MIN_S, VIDEO_ENCODE_DURATION_MAX_S)
+        if duration is None:
+            return
+
+        output_name = data.get("output_file")
+        if not isinstance(output_name, str) or not output_name.lower().endswith(out_suffix):
+            self._send_error(400, f"output_file must end with {out_suffix}")
+            return
+
+        input_path = safe_video_path(data.get("input_video"))
+        output_path = safe_path(output_name)
+        if input_path is None or output_path is None:
+            self._send_error(400, "File names must be plain names inside the video/shared directory")
+            return
+        if not os.path.isfile(input_path):
+            self._send_error(404, "Input video not found")
+            return
+
+        # Build ffmpeg command
+        # WebM (VP8/VP9) requires Vorbis/Opus audio, not AAC
+        is_webm = out_suffix == ".webm"
+        audio_codec = "libvorbis" if is_webm else "aac"
+        audio_bitrate = "128k"
+
+        cmd = [
+            "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
+            "-ss", str(start), "-t", str(duration), "-i", input_path,
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-c:v", encoder, *extra_args,
+            "-c:a", audio_codec, "-b:a", audio_bitrate,
+            "-movflags", "+faststart", "-write_tmcd", "0",
+            "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
+        ]
+        self._send_result(self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S))
 
     def _handle_version(self):
         """Report the installed ffmpeg version.

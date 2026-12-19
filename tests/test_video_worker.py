@@ -136,6 +136,172 @@ def test_video_resize_missing_input(worker):
 
 
 # ============================================================
+# /video/encode (P2 Ex 2)
+# ============================================================
+
+# Cache of available codecs for the worker (simulating GET /codecs)
+# We need to mock get_codecs() to return availability for our tests
+ENCODE_CODECS_CACHE = {
+    "codecs": {
+        "vp8": True,
+        "vp9": True,
+        "hevc": True,
+        "av1_aom": True,
+        "av1_svt": True,
+    },
+    "filters": {
+        "vmaf": False,
+        "libvmaf": False,
+    },
+}
+
+# Fake codec cache with some codecs unavailable
+ENCODE_CODECS_CACHE_PARTIAL = {
+    "codecs": {
+        "vp8": True,
+        "vp9": False,
+        "hevc": True,
+        "av1_aom": False,
+        "av1_svt": True,
+    },
+    "filters": {
+        "vmaf": False,
+        "libvmaf": False,
+    },
+}
+
+
+def _encode(base, **overrides):
+    payload = {"input_video": "clip.mov", "output_file": "out.webm",
+               "codec": "vp8", "start": 0, "duration": 10, **overrides}
+    payload = {k: v for k, v in payload.items() if v is not None}
+    return requests.post(f"{base}/video/encode", json=payload, timeout=5)
+
+
+@pytest.fixture
+def encode_worker(tmp_path, monkeypatch):
+    """Worker with faked ffmpeg and codec cache."""
+    fake = FakeFFmpeg()
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    # Mock get_codecs to return our test cache
+    monkeypatch.setattr(ffmpeg_worker, "get_codecs", lambda: ENCODE_CODECS_CACHE)
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    (videos_dir / "clip.mov").write_bytes(b"fake video")
+    yield base, fake, videos_dir, data_dir
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def encode_worker_partial(tmp_path, monkeypatch):
+    """Worker with some codecs unavailable."""
+    fake = FakeFFmpeg()
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    monkeypatch.setattr(ffmpeg_worker, "get_codecs", lambda: ENCODE_CODECS_CACHE_PARTIAL)
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    (videos_dir / "clip.mov").write_bytes(b"fake video")
+    yield base, fake, videos_dir, data_dir
+    server.shutdown()
+    server.server_close()
+
+
+def _check_encode_cmd(cmd, codec, videos_dir, data_dir, start=0, duration=10):
+    """Verify the encode command structure for a given codec."""
+    encoder_opts = ffmpeg_worker._ENCODE_CODEC_OPTS[codec]
+    encoder = encoder_opts[0]
+    out_suffix = encoder_opts[1]
+    extra_args = encoder_opts[2]
+
+    assert cmd[0] == "ffmpeg"
+    assert cmd[cmd.index("-i") + 1] == str((videos_dir / "clip.mov").resolve())
+    assert cmd[-1].endswith(out_suffix)
+    assert cmd[cmd.index("-ss") + 1] == str(start)
+    assert cmd[cmd.index("-t") + 1] == str(duration)
+    assert cmd[cmd.index("-c:v") + 1] == encoder
+    for arg in extra_args:
+        assert arg in cmd
+    assert "-c:a" in cmd and cmd[cmd.index("-c:a") + 1] == "aac"
+    assert "-b:a" in cmd and cmd[cmd.index("-b:a") + 1] == "128k"
+    assert "-movflags" in cmd and "+faststart" in cmd
+
+
+@pytest.mark.parametrize("codec,out_suffix", [
+    ("vp8", ".webm"),
+    ("vp9", ".webm"),
+    ("hevc", ".mp4"),
+    ("av1_aom", ".mp4"),
+    ("av1_svt", ".mp4"),
+])
+def test_video_encode_builds_fixed_command(encode_worker, codec, out_suffix):
+    """Each codec builds the correct fixed command with its encoder settings."""
+    base, fake, videos_dir, data_dir = encode_worker
+    out_name = f"out{out_suffix}"
+    r = _encode(base, codec=codec, output_file=out_name, start=5, duration=3)
+    assert r.status_code == 200 and r.json() == {"success": True}
+    cmd = fake.commands[0]
+    _check_encode_cmd(cmd, codec, videos_dir, data_dir, 5, 3)
+    assert cmd[-1] == str((data_dir / out_name).resolve())
+    assert fake.kwargs[0]["timeout"] == ffmpeg_worker.VIDEO_FFMPEG_TIMEOUT_S
+
+
+def test_video_encode_defaults(encode_worker):
+    """start defaults to 0 and duration to 10 s."""
+    base, fake, videos_dir, data_dir = encode_worker
+    r = _encode(base, output_file="out.webm")
+    assert r.status_code == 200
+    cmd = fake.commands[0]
+    assert (cmd[cmd.index("-ss") + 1], cmd[cmd.index("-t") + 1]) == ("0", "10")
+
+
+@pytest.mark.parametrize("overrides", [
+    {"codec": "unknown"},
+    {"codec": "vp9", "output_file": "out.mp4"},     # wrong suffix for vp9
+    {"codec": "hevc", "output_file": "out.webm"},   # wrong suffix for hevc
+    {"duration": 31}, {"duration": 0}, {"start": -1},
+    {"output_file": "out.mkv"}, {"output_file": "../out.webm"},
+    {"output_file": "/tmp/out.webm"}, {"output_file": None},
+    {"input_video": "../outside.mp4"}, {"input_video": "/etc/passwd"},
+    {"input_video": "clip.txt"}, {"input_video": None},
+])
+def test_video_encode_rejects_bad_input(encode_worker, overrides):
+    """Every invalid parameter is a 400 and ffmpeg never runs."""
+    base, fake, _, _ = encode_worker
+    r = _encode(base, **overrides)
+    assert r.status_code == 400
+    assert fake.commands == []
+
+
+def test_video_encode_missing_input(encode_worker):
+    """A valid name that does not exist: 404 without echoing paths."""
+    base, fake, _, _ = encode_worker
+    r = _encode(base, input_video="missing.mp4", output_file="out.webm")
+    assert r.status_code == 404
+    assert "/" not in r.json()["error"]
+    assert fake.commands == []
+
+
+def test_video_encode_unavailable_codec(encode_worker_partial):
+    """Codec not available in worker: 400."""
+    base, fake, _, _ = encode_worker_partial
+    # vp9 and av1_aom are False in ENCODE_CODECS_CACHE_PARTIAL
+    for codec in ("vp9", "av1_aom"):
+        out_suffix = ffmpeg_worker._ENCODE_CODEC_OPTS[codec][1]
+        r = _encode(base, codec=codec, output_file=f"out{out_suffix}")
+        assert r.status_code == 400
+        assert "not available" in r.json()["error"]
+    assert fake.commands == []
+
+
+def test_video_encode_symlink_escape(encode_worker):
+    """A symlink in /videos pointing outside it is refused."""
+    base, fake, videos_dir, _ = encode_worker
+    (videos_dir / "link.mp4").symlink_to(videos_dir.parent / "outside.mp4")
+    r = _encode(base, input_video="link.mp4", output_file="out.webm")
+    assert r.status_code == 400
+    assert fake.commands == []
+
+
+# ============================================================
 # Real ffmpeg on a tiny lavfi testsrc clip (never the full movie)
 # ============================================================
 

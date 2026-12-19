@@ -25,7 +25,8 @@ from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoRespo
                          VideoListResponse, VideoTracksResponse, MotionVectorsResponse,
                          YUVHistogramResponse, GOPInfoResponse, GOPCompareParams,
                          GOPCompareResult, GOPCompareResponse, AudioTracksResponse,
-                         CodecsResponse, CodecAvailability, FilterAvailability)
+                         CodecsResponse, CodecAvailability, FilterAvailability,
+                         VideoEncodeResponse)
 from services.ffmpeg_client import get_ffmpeg_client, list_videos, resolve_video
 from services.video_info import summarize_probe
 
@@ -79,6 +80,87 @@ def video_codecs() -> CodecsResponse:
     return CodecsResponse(
         codecs=CodecAvailability(**result["codecs"]),
         filters=FilterAvailability(**result["filters"]),
+    )
+
+
+# ============================================================
+# P2 Ex 2: POST /video/encode - transcode to VP8, VP9, HEVC, AV1
+# ============================================================
+
+class EncodeCodec(str, Enum):
+    """Target video codecs for encoding (whitelist; checked against worker availability)."""
+    vp8 = "vp8"
+    vp9 = "vp9"
+    hevc = "hevc"
+    av1_aom = "av1_aom"
+    av1_svt = "av1_svt"
+
+
+# Codec to output extension mapping (must match worker's _ENCODE_CODEC_OPTS)
+_ENCODE_CODEC_EXT = {
+    EncodeCodec.vp8: ".webm",
+    EncodeCodec.vp9: ".webm",
+    EncodeCodec.hevc: ".mp4",
+    EncodeCodec.av1_aom: ".mp4",
+    EncodeCodec.av1_svt: ".mp4",
+}
+
+# Encoder descriptions for the response
+_ENCODE_CODEC_DESC = {
+    EncodeCodec.vp8: "libvpx (VP8), CRF 30, 1M bitrate, deadline good, cpu-used 2",
+    EncodeCodec.vp9: "libvpx-vp9 (VP9), CRF 30, 1M bitrate, deadline good, cpu-used 2",
+    EncodeCodec.hevc: "libx265 (HEVC), preset veryfast, CRF 28, yuv420p",
+    EncodeCodec.av1_aom: "libaom-av1 (AV1), cpu-used 4, CRF 35, yuv420p",
+    EncodeCodec.av1_svt: "libsvtav1 (AV1), preset 6, CRF 35, yuv420p",
+}
+
+
+@router.post(
+    "/encode",
+    response_class=FileResponse,
+    responses={200: {"content": {"video/webm": {}, "video/mp4": {}},
+                     "description": "The re-encoded segment as a WebM/MP4 download"}},
+)
+@image_job
+def encode_video(
+    video: str = Query(..., max_length=255,
+                       description="Source video file name, see GET /video/list"),
+    codec: EncodeCodec = Query(..., description="Target codec: vp8, vp9, hevc, av1_aom, av1_svt"),
+    start: int = Query(0, ge=0, le=START_MAX_S, description="Start time in seconds"),
+    duration: int = Query(10, ge=1, le=DURATION_MAX_S,
+                          description="Segment length in seconds (max 30)"),
+):
+    """Encode a segment of a source video into VP8, VP9, HEVC, or AV1.
+
+    The segment [start, start + duration) is encoded with the selected codec
+    using fixed encoder settings (see GET /video/codecs for availability).
+    VP8/VP9 output is WebM; HEVC/AV1 output is MP4 with AAC audio.
+    The temporary file is deleted after it has been sent.
+    """
+    source = _source_video(video)
+    client = get_ffmpeg_client()
+
+    # Check codec availability before starting the job
+    try:
+        codecs_info = client.get_codecs()
+    except Exception as e:
+        raise public_error(502, "Video codecs check failed", e)
+
+    if not codecs_info["codecs"].get(codec.value, False):
+        raise HTTPException(400, f"Codec '{codec.value}' is not available in the worker")
+
+    try:
+        output_path = client.encode_video(source.name, codec.value, start, duration)
+    except Exception as e:
+        raise public_error(502, "Video encoding failed", e)
+
+    ext = _ENCODE_CODEC_EXT[codec]
+    media_type = "video/webm" if ext == ".webm" else "video/mp4"
+    return FileResponse(
+        output_path,
+        media_type=media_type,
+        filename=f"{source.stem}_{codec.value}{ext}",
+        background=BackgroundTask(_remove_file, output_path),
     )
 
 

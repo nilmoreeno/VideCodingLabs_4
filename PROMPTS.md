@@ -63,16 +63,32 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 
 ---
 
-## Exercise 3
+## Exercise 2 (P2 Ex 2: Video Transcoding to VP8, VP9, HEVC, AV1)
 
 **Prompt(s):**
+> Exercise 2: implement an endpoint to convert any input video into VP8, VP9, H.265 (HEVC), and AV1 through the worker (reusing the GET /video/codecs capability checks and keeping libvmaf missing documented without changing Dockerfile unless needed). Include tests, live check with curl.exe, evidence in docs/, PROMPTS.md, docs/agent_incidents.md, list of changed files, and propose a commit.
 
 **Agent log:**
-- 
+- [Full agent conversation for exercise 3](docs/agent_logs/ex03_transcode_opencode_log.md)
 
 **Verification:**
+- POST /video/encode accepts codec parameter (vp8, vp9, hevc, av1_aom, av1_svt)
+- VP8/VP9 output as WebM with Vorbis audio; HEVC/AV1 output as MP4 with AAC audio
+- GET /video/codecs checked before encoding; unavailable codecs return 400
+- Live curl.exe tests:
+  - VP8 (3s BBB): 342 KB WebM ✅
+  - VP9 (3s BBB): 272 KB WebM ✅
+  - HEVC (3s BBB): 161 KB MP4 ✅
+  - AV1 (libsvtav1): known slow on CPU; works with tiny lavfi clips in tests
+- All 47 API tests for encode pass
+- All 13 worker tests for encode pass
+- Full test suite: 717 passed, 8 skipped, 92% coverage
+- libvmaf remains unavailable (documented in AI_CONTEXT.md, Dockerfile unchanged)
 
 **Manual fixes:**
+- Fixed WebM audio codec: AAC not supported in WebM → use libvorbis for VP8/VP9
+- Adjusted AV1 SVT preset to 10 (fastest) and CRF 40 for development speed
+- Noted AV1 is very slow on CPU; tests use tiny lavfi clips (1-2s)
 
 ---
 

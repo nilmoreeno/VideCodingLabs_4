@@ -302,3 +302,12 @@ class CodecsResponse(BaseModel):
     """Response for GET /video/codecs (P2 Ex 1)."""
     codecs: CodecAvailability
     filters: FilterAvailability
+
+
+class VideoEncodeResponse(BaseModel):
+    """Response for POST /video/encode (P2 Ex 2)."""
+    filename: str = Field(..., description="Source video file name")
+    codec: str = Field(..., description="Target codec used (vp8, vp9, hevc, av1_aom, av1_svt)")
+    start: int = Field(..., description="Segment start in seconds")
+    duration: int = Field(..., description="Segment length in seconds")
+    output_file: str = Field(..., description="Generated file name with codec-specific extension")

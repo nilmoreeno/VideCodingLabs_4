@@ -650,6 +650,57 @@ class FFmpegClient:
             raise RuntimeError("FFmpeg /video/audio-tracks returned invalid data")
         return {"audio_track_count": audio_track_count, "audio_tracks": audio_tracks}
 
+    def encode_video(self, video: str, codec: str,
+                     start: int = 0, duration: int = 10) -> Path:
+        """Encode a segment of a source video with a target codec (P2 Ex 2).
+
+        Calls the worker's fixed /video/encode operation. The codec must be
+        one of: vp8, vp9, hevc, av1_aom, av1_svt. The output container is
+        fixed per codec: .webm for VP8/VP9, .mp4 for HEVC/AV1.
+
+        The output file is written to the shared data dir under a uuid name;
+        the caller must delete the returned file when done. On failure no
+        file is left.
+
+        Raises:
+            RuntimeError: worker not configured, unreachable or failing.
+        """
+        if not self.base_url:
+            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
+
+        # Map codec to output suffix
+        codec_suffix = {
+            "vp8": ".webm", "vp9": ".webm",
+            "hevc": ".mp4", "av1_aom": ".mp4", "av1_svt": ".mp4",
+        }
+        suffix = codec_suffix.get(codec, ".mp4")
+        output_filename = f"video_encode_{codec}_{uuid.uuid4().hex}{suffix}"
+        output_path = self.shared_data_dir / output_filename
+
+        try:
+            response = requests.post(
+                f"{self.base_url}/video/encode",
+                json={"input_video": video, "output_file": output_filename,
+                      "codec": codec, "start": start, "duration": duration},
+                timeout=self.VIDEO_HTTP_TIMEOUT_S,
+            )
+            try:
+                result = response.json()
+            except ValueError:
+                result = {}
+            if response.status_code != 200 or not result.get("success"):
+                raise RuntimeError(f"FFmpeg /video/encode failed: HTTP "
+                                   f"{response.status_code} {result.get('error')}")
+            if not output_path.is_file() or output_path.stat().st_size == 0:
+                raise RuntimeError("FFmpeg /video/encode produced no output")
+            return output_path
+        except requests.RequestException as e:
+            self._cleanup(output_filename)
+            raise RuntimeError(f"FFmpeg worker /video/encode unreachable: {e}") from e
+        except Exception:
+            self._cleanup(output_filename)
+            raise
+
     # The worker only offers fixed operations (Ex 10, A): the client sends
     # file names and numbers, never ffmpeg arguments.
     J2K_LEVEL_MAX = 100_000   # must match J2K_LEVEL_MAX in ffmpeg_worker.py

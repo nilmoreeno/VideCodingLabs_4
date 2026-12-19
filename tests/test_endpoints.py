@@ -760,6 +760,198 @@ def test_ffmpeg_client_get_codecs_unreachable(tmp_path):
             fc.get_codecs()
 
 
+# ============================================================
+# P2 Ex 2: POST /video/encode
+# ============================================================
+
+def _fake_encode_output(data_dir, codec, content=b"fake encoded bytes"):
+    """Stand-in for the worker's output file in the shared dir."""
+    ext = ".webm" if codec in ("vp8", "vp9") else ".mp4"
+    out = data_dir / f"video_encode_{codec}_test{ext}"
+    out.write_bytes(content)
+    return out
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_encode_success(mock_get_client, videos):
+    """The worker output is returned as a WebM/MP4 download and deleted afterwards."""
+    _, data_dir = videos
+    for codec in ("vp8", "vp9", "hevc", "av1_aom", "av1_svt"):
+        out = _fake_encode_output(data_dir, codec)
+        mock_get_client.return_value.encode_video.return_value = out
+        mock_get_client.return_value.get_codecs.return_value = {
+            "codecs": {c: True for c in ("vp8", "vp9", "hevc", "av1_aom", "av1_svt")},
+            "filters": {"vmaf": False, "libvmaf": False},
+        }
+        response = client.post("/video/encode",
+                               params={"video": "clip.mp4", "codec": codec})
+        assert response.status_code == 200
+        ext = ".webm" if codec in ("vp8", "vp9") else ".mp4"
+        media_type = "video/webm" if ext == ".webm" else "video/mp4"
+        assert response.headers["content-type"] == media_type
+        assert f'filename="clip_{codec}{ext}"' in response.headers["content-disposition"]
+        assert response.content == b"fake encoded bytes"
+        mock_get_client.return_value.encode_video.assert_called_with(
+            "clip.mp4", codec, 0, 10)
+        assert not out.exists()   # background task removed the temp file
+        mock_get_client.reset_mock()
+
+
+@pytest.mark.parametrize("codec,media_type", [
+    ("vp8", "video/webm"),
+    ("vp9", "video/webm"),
+    ("hevc", "video/mp4"),
+    ("av1_aom", "video/mp4"),
+    ("av1_svt", "video/mp4"),
+])
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_encode_with_start_duration(mock_get_client, codec, media_type, videos):
+    """start and duration are passed through to the worker."""
+    _, data_dir = videos
+    out = _fake_encode_output(data_dir, codec)
+    mock_get_client.return_value.encode_video.return_value = out
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {c: True for c in ("vp8", "vp9", "hevc", "av1_aom", "av1_svt")},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    response = client.post("/video/encode", params={
+        "video": "clip.mp4", "codec": codec, "start": 5, "duration": 3})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == media_type
+    mock_get_client.return_value.encode_video.assert_called_once_with(
+        "clip.mp4", codec, 5, 3)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("params,status", [
+    ({"codec": "vp8", "duration": 31}, 422),               # longer than 30 s
+    ({"codec": "vp8", "duration": 0}, 422),
+    ({"codec": "vp8", "start": -1}, 422),
+    ({"codec": "vp8", "start": 86401}, 422),               # above max start
+    ({"codec": "unknown"}, 422),                           # unknown codec
+    ({"codec": "vp8", "start": "x"}, 422),
+    ({"codec": "vp8", "duration": "x"}, 422),
+    ({}, 422),                                             # missing codec
+])
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_encode_invalid_params(mock_get_client, params, status, videos):
+    """Invalid params: 422 and the worker is never called."""
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {c: True for c in ("vp8", "vp9", "hevc", "av1_aom", "av1_svt")},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    response = client.post("/video/encode", params={"video": "clip.mp4", **params})
+    assert response.status_code == status
+    mock_get_client.return_value.encode_video.assert_not_called()
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_encode_unavailable_codec(mock_get_client, videos):
+    """Codec not available in worker: 400."""
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {"vp8": True, "vp9": False, "hevc": True, "av1_aom": False, "av1_svt": True},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    response = client.post("/video/encode", params={"video": "clip.mp4", "codec": "vp9"})
+    assert response.status_code == 400
+    assert "not available" in response.json()["detail"]
+    mock_get_client.return_value.encode_video.assert_not_called()
+
+
+@pytest.mark.parametrize("path,params", [
+    ("/video/encode", {}),                                   # codec missing
+    ("/video/encode", {"codec": "vp8"}),                     # video missing
+    ("/video/encode", {"video": "missing.mp4", "codec": "vp8"}),  # unknown video
+    ("/video/encode", {"video": "../secret.mp4", "codec": "vp8"}),  # path trick
+    ("/video/encode", {"video": "notes.txt", "codec": "vp8"}),     # not a video
+])
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_encode_unknown_and_invalid_video(mock_get_client, path, params, videos):
+    """Unknown video: 404; path tricks: 400; missing param: 422; worker not called."""
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {c: True for c in ("vp8", "vp9", "hevc", "av1_aom", "av1_svt")},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    response = client.post(path, params=params)
+    if "missing.mp4" in str(params):
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Video not found"}
+    elif "../" in str(params) or "notes.txt" in str(params):
+        assert response.status_code == 400
+        assert response.json() == {"detail": "Invalid video name"}
+    else:
+        assert response.status_code == 422
+    mock_get_client.return_value.encode_video.assert_not_called()
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_encode_worker_failure_is_generic(mock_get_client, videos):
+    """Worker failure: 502 with a fixed message, no internal details."""
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {c: True for c in ("vp8", "vp9", "hevc", "av1_aom", "av1_svt")},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    mock_get_client.return_value.encode_video.side_effect = RuntimeError(
+        "FFmpeg /video/encode failed: HTTP 500 /data/video_encode_x.webm")
+    response = client.post("/video/encode", params={"video": "clip.mp4", "codec": "vp8"})
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Video encoding failed"}
+
+
+def test_ffmpeg_client_encode_video_without_service_url(monkeypatch, tmp_path):
+    """No FFMPEG_SERVICE_URL: the client raises instead of calling anything."""
+    from services.ffmpeg_client import FFmpegClient
+    monkeypatch.delenv("FFMPEG_SERVICE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        FFmpegClient(shared_data_dir=str(tmp_path)).encode_video("clip.mp4", "vp8")
+
+
+@pytest.mark.parametrize("status,body,write_output,ok", [
+    (200, {"success": True}, True, True),       # success
+    (200, {"success": False}, False, False),    # worker says it failed
+    (404, {"success": False}, False, False),    # e.g. input not found
+    (200, {"success": True}, False, False),     # success but no output file
+])
+def test_ffmpeg_client_encode_video_calls_worker(tmp_path, status, body, write_output, ok):
+    """The client sends only names and numbers; on failure no file is left."""
+    from services.ffmpeg_client import FFmpegClient
+    fc = FFmpegClient(base_url="http://ffmpeg:8080", shared_data_dir=str(tmp_path))
+
+    def fake_post(url, json, timeout):
+        assert url == "http://ffmpeg:8080/video/encode"
+        assert json["input_video"] == "clip.mp4"
+        assert json["codec"] == "vp8"
+        assert (json["start"], json["duration"]) == (2, 4)
+        assert json["output_file"].endswith(".webm") and "/" not in json["output_file"]
+        assert timeout == FFmpegClient.VIDEO_HTTP_TIMEOUT_S
+        if write_output:
+            (tmp_path / json["output_file"]).write_bytes(b"webm")
+        response = MagicMock(status_code=status)
+        response.json.return_value = body
+        return response
+
+    with patch("services.ffmpeg_client.requests.post", side_effect=fake_post):
+        if ok:
+            out = fc.encode_video("clip.mp4", "vp8", 2, 4)
+            assert out.is_file() and out.read_bytes() == b"webm" and out.parent == tmp_path
+            assert out.suffix == ".webm"
+        else:
+            with pytest.raises(RuntimeError):
+                fc.encode_video("clip.mp4", "vp8", 2, 4)
+            assert list(tmp_path.iterdir()) == []
+
+
+def test_ffmpeg_client_encode_video_unreachable(tmp_path):
+    """Connection errors become RuntimeError."""
+    import requests as real_requests
+    from services.ffmpeg_client import FFmpegClient
+    fc = FFmpegClient(base_url="http://ffmpeg:8080", shared_data_dir=str(tmp_path))
+    with patch("services.ffmpeg_client.requests.post",
+               side_effect=real_requests.ConnectionError("down")):
+        with pytest.raises(RuntimeError):
+            fc.encode_video("clip.mp4", "vp8")
+
+
 @patch(VIDEO_CLIENT_PATCH)
 def test_video_resolution_success(mock_get_client, videos):
     """The worker output is returned as an MP4 download and deleted afterwards."""
