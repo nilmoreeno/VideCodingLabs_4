@@ -128,6 +128,22 @@ BBB_STEP_TIMEOUT_S = 30
 # these characters is ever sent back, never ffmpeg's raw output (Ex 10, H).
 FFMPEG_VERSION_RE = re.compile(r"^ffmpeg version ([A-Za-z0-9.+~_:-]{1,64})(?=\s|$)")
 
+# GET /codecs: check which target codecs and VMAF are available (P2 Ex 1).
+# The worker runs ffmpeg -encoders / -filters once at startup and caches the
+# result; the endpoint just returns the cached data (no ffmpeg run per request).
+_TARGET_CODECS = {
+    "vp8": "libvpx",
+    "vp9": "libvpx-vp9",
+    "hevc": "libx265",
+    "av1_aom": "libaom-av1",
+    "av1_svt": "libsvtav1",
+}
+_TARGET_FILTERS = {
+    "vmaf": "vmaf",
+    "libvmaf": "libvmaf",
+}
+_codecs_cache = None  # populated at startup by _detect_codecs()
+
 
 def _plain_name_in(base_dir, name):
     """Map a plain file name to a path directly inside base_dir, or None.
@@ -182,6 +198,74 @@ def parse_ffmpeg_version(stdout):
     return match.group(1) if match else None
 
 
+def _detect_codecs():
+    """Detect available target codecs and VMAF filter at worker startup.
+
+    Runs ffmpeg -encoders and ffmpeg -filters once, parses the output, and
+    returns a dict with the availability of each target codec/filter.
+    The result is cached in _codecs_cache so the endpoint is fast.
+    """
+    global _codecs_cache
+    codecs = {name: False for name in _TARGET_CODECS}
+    filters = {name: False for name in _TARGET_FILTERS}
+
+    # Check encoders
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            capture_output=True, text=True, timeout=10, cwd=DATA_DIR
+        )
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                line = line.strip()
+                if not line or line.startswith("---"):
+                    continue
+                # Line format: " V..... libvpx                 libvpx VP8 (codec vp8)"
+                parts = line.split()
+                if len(parts) >= 2:
+                    encoder_name = parts[1]
+                    for name, target in _TARGET_CODECS.items():
+                        if encoder_name == target:
+                            codecs[name] = True
+    except Exception as e:
+        logger.warning("ffmpeg -encoders failed: %s", e)
+
+    # Check filters (for VMAF)
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-filters"],
+            capture_output=True, text=True, timeout=10, cwd=DATA_DIR
+        )
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                line = line.strip()
+                if not line or line.startswith("---"):
+                    continue
+                # Line format: " ... vmaf           V->V       VMAF filter"
+                # First column is flags (e.g., "..."), second column is filter name
+                parts = line.split()
+                if len(parts) >= 2:
+                    filter_name = parts[1]
+                    for name, target in _TARGET_FILTERS.items():
+                        if filter_name == target:
+                            filters[name] = True
+    except Exception as e:
+        logger.warning("ffmpeg -filters failed: %s", e)
+
+    _codecs_cache = {
+        "codecs": codecs,
+        "filters": filters,
+    }
+    return _codecs_cache
+
+
+def get_codecs():
+    """Return the cached codec/filter availability, detecting on first call."""
+    if _codecs_cache is None:
+        return _detect_codecs()
+    return _codecs_cache
+
+
 def _logged(handler_method):
     """Log client IP, method, path, HTTP status and duration of a request.
 
@@ -224,7 +308,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
 
     @_logged
     def do_GET(self):
-        """Handle GET requests (health check, ffmpeg version)."""
+        """Handle GET requests (health check, ffmpeg version, codecs)."""
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -232,6 +316,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._send_json({"status": "ok"})
         elif path == "/version":
             self._handle_version()
+        elif path == "/codecs":
+            self._handle_codecs()
         else:
             self._send_error(404, f"Unknown endpoint: {path}")
 
@@ -1186,6 +1272,16 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._send_result(result)   # generic failure, details only in the log
             return
         self._send_json({"success": True, "ffmpeg_version": version})
+
+    def _handle_codecs(self):
+        """Report which target codecs and VMAF filter are available.
+
+        Returns the cached result from startup detection (no ffmpeg run per
+        request). The response includes codecs (VP8, VP9, HEVC, AV1) and
+        filters (VMAF).
+        """
+        codecs_data = get_codecs()
+        self._send_json({"success": True, **codecs_data})
 
     def _run_ffmpeg(self, cmd, timeout=FFMPEG_TIMEOUT_S):
         """Run ffmpeg command and return result dict.

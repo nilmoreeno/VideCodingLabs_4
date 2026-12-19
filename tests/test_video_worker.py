@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import subprocess
+import textwrap
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -1273,3 +1274,167 @@ def test_bbb_container_real_ffmpeg(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ============================================================
+# P2 Ex 1: GET /codecs
+# ============================================================
+
+def _codecs(base, **overrides):
+    payload = {**overrides}
+    payload = {k: v for k, v in payload.items() if v is not None}
+    return requests.get(f"{base}/codecs", params=payload, timeout=5)
+
+
+class FakeCodecsFFmpeg(FakeFFmpeg):
+    """FakeFFmpeg that answers ffmpeg -encoders and -filters with configurable output."""
+
+    def __init__(self, encoders_stdout="", filters_stdout=""):
+        super().__init__()
+        self.encoders_stdout = encoders_stdout
+        self.filters_stdout = filters_stdout
+
+    def __call__(self, cmd, **kwargs):
+        super().__call__(cmd, **kwargs)
+        if cmd[0] == "ffmpeg" and "-encoders" in cmd:
+            stdout = self.encoders_stdout
+        elif cmd[0] == "ffmpeg" and "-filters" in cmd:
+            stdout = self.filters_stdout
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+
+# Real ffmpeg -encoders format: " V....D libvpx                 libvpx VP8 (codec vp8)"
+# Real ffmpeg -filters format:  " ... vmaf                   V->V       VMAF filter"
+# The encoder/filter name is the SECOND column (index 1), after the flags.
+ENCODERS_ALL = textwrap.dedent("""\
+    Encoders:
+     V....D libvpx                 libvpx VP8 (codec vp8)
+     V....D libvpx-vp9             libvpx-vp9 VP9 (codec vp9)
+     V....D libx265                libx265 H.265 / HEVC (codec hevc)
+     V....D libaom-av1             libaom AV1 (codec av1)
+     V....D libsvtav1              libsvtav1 SVT-AV1 (codec av1)
+    """)
+FILTERS_ALL = textwrap.dedent("""\
+    Filters:
+     ... vmaf                   V->V       VMAF filter
+     ... libvmaf                V->V       libvmaf filter
+    """)
+ENCODERS_NO_AV1 = textwrap.dedent("""\
+    Encoders:
+     V....D libvpx                 libvpx VP8 (codec vp8)
+     V....D libvpx-vp9             libvpx-vp9 VP9 (codec vp9)
+     V....D libx265                libx265 H.265 / HEVC (codec hevc)
+    """)
+FILTERS_NO_VMAF = textwrap.dedent("""\
+    Filters:
+     ... somefilter           V->V       Some other filter
+    """)
+
+
+@pytest.fixture
+def codecs_worker_all(tmp_path, monkeypatch):
+    """Worker with all target codecs and filters available."""
+    # Clear the module-level cache before each test
+    ffmpeg_worker._codecs_cache = None
+    fake = FakeCodecsFFmpeg(ENCODERS_ALL, FILTERS_ALL)
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    (videos_dir / "clip.mov").write_bytes(b"fake video")
+    yield base, fake, videos_dir, data_dir
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def codecs_worker_no_vmaf(tmp_path, monkeypatch):
+    """Worker with codecs but no VMAF filter."""
+    ffmpeg_worker._codecs_cache = None
+    fake = FakeCodecsFFmpeg(ENCODERS_ALL, FILTERS_NO_VMAF)
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    (videos_dir / "clip.mov").write_bytes(b"fake video")
+    yield base, fake, videos_dir, data_dir
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def codecs_worker_no_av1(tmp_path, monkeypatch):
+    """Worker with no AV1 encoders."""
+    ffmpeg_worker._codecs_cache = None
+    fake = FakeCodecsFFmpeg(ENCODERS_NO_AV1, FILTERS_ALL)
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    (videos_dir / "clip.mov").write_bytes(b"fake video")
+    yield base, fake, videos_dir, data_dir
+    server.shutdown()
+    server.server_close()
+
+
+def test_codecs_detects_all_available(codecs_worker_all):
+    """GET /codecs returns true for all target codecs and filters when available."""
+    base, fake, _, _ = codecs_worker_all
+    r = _codecs(base)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["success"] is True
+    assert body["codecs"]["vp8"] is True
+    assert body["codecs"]["vp9"] is True
+    assert body["codecs"]["hevc"] is True
+    assert body["codecs"]["av1_aom"] is True
+    assert body["codecs"]["av1_svt"] is True
+    assert body["filters"]["vmaf"] is True
+    assert body["filters"]["libvmaf"] is True
+    # Two ffmpeg calls at startup: -encoders and -filters
+    assert len(fake.commands) == 2
+    assert fake.commands[0][2] == "-encoders"
+    assert fake.commands[1][2] == "-filters"
+
+
+def test_codecs_missing_vmaf(codecs_worker_no_vmaf):
+    """GET /codecs returns false for VMAF when filters are not available."""
+    base, fake, _, _ = codecs_worker_no_vmaf
+    r = _codecs(base)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["success"] is True
+    assert body["filters"]["vmaf"] is False
+    assert body["filters"]["libvmaf"] is False
+    # Codecs should still be detected
+    assert body["codecs"]["vp8"] is True
+    assert body["codecs"]["vp9"] is True
+    assert body["codecs"]["hevc"] is True
+    assert body["codecs"]["av1_aom"] is True
+    assert body["codecs"]["av1_svt"] is True
+
+
+def test_codecs_missing_av1(codecs_worker_no_av1):
+    """GET /codecs returns false for AV1 when encoders are not available."""
+    base, fake, _, _ = codecs_worker_no_av1
+    r = _codecs(base)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["success"] is True
+    assert body["codecs"]["vp8"] is True
+    assert body["codecs"]["vp9"] is True
+    assert body["codecs"]["hevc"] is True
+    assert body["codecs"]["av1_aom"] is False
+    assert body["codecs"]["av1_svt"] is False
+    assert body["filters"]["vmaf"] is True
+    assert body["filters"]["libvmaf"] is True
+
+
+def test_codecs_ffmpeg_failure_is_generic(tmp_path, monkeypatch):
+    """If ffmpeg -encoders/-filters fails, _detect_codecs returns all false."""
+    # Test the detection function directly with a mocked subprocess
+    def failing_run(cmd, **kw):
+        if cmd[0] == "ffmpeg" and ("-encoders" in cmd or "-filters" in cmd):
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ffmpeg error")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", failing_run)
+    ffmpeg_worker._codecs_cache = None
+    result = ffmpeg_worker._detect_codecs()
+    assert all(v is False for v in result["codecs"].values())
+    assert all(v is False for v in result["filters"].values())

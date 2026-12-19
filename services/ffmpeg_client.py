@@ -654,6 +654,30 @@ class FFmpegClient:
     # file names and numbers, never ffmpeg arguments.
     J2K_LEVEL_MAX = 100_000   # must match J2K_LEVEL_MAX in ffmpeg_worker.py
 
+    def get_codecs(self) -> Dict[str, Any]:
+        """Get available target codecs and VMAF filter from the worker's GET /codecs.
+
+        Returns:
+            Dict with 'codecs' (dict of codec name -> bool) and 'filters' (dict of filter name -> bool).
+
+        Raises:
+            RuntimeError: worker not configured, unreachable or failing.
+        """
+        if not self.base_url:
+            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
+        try:
+            response = requests.get(f"{self.base_url}/codecs", timeout=10)
+            result = response.json()
+        except (requests.RequestException, ValueError) as e:
+            raise RuntimeError(f"FFmpeg worker /codecs unreachable: {e}") from e
+        if not isinstance(result, dict) or response.status_code != 200 or not result.get("success"):
+            raise RuntimeError(f"FFmpeg /codecs failed: HTTP {response.status_code}")
+        codecs = result.get("codecs")
+        filters = result.get("filters")
+        if not isinstance(codecs, dict) or not isinstance(filters, dict):
+            raise RuntimeError("FFmpeg /codecs returned invalid data")
+        return {"codecs": codecs, "filters": filters}
+
     def _worker_op(self, endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Call one fixed worker operation; raise RuntimeError on failure."""
         response = requests.post(f"{self.base_url}{endpoint}", json=payload, timeout=60)

@@ -639,6 +639,127 @@ def test_video_list_missing_dir(monkeypatch, tmp_path):
     assert client.get("/video/list").json() == {"videos": []}
 
 
+# ============================================================
+# P2 Ex 1: GET /video/codecs
+# ============================================================
+
+CODECS_RESPONSE = {
+    "codecs": {
+        "vp8": True,
+        "vp9": True,
+        "hevc": True,
+        "av1_aom": True,
+        "av1_svt": True,
+    },
+    "filters": {
+        "vmaf": False,
+        "libvmaf": False,
+    },
+}
+
+CODECS_RESPONSE_PARTIAL = {
+    "codecs": {
+        "vp8": True,
+        "vp9": False,
+        "hevc": True,
+        "av1_aom": False,
+        "av1_svt": True,
+    },
+    "filters": {
+        "vmaf": True,
+        "libvmaf": False,
+    },
+}
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_codecs_success(mock_get_client, videos):
+    """GET /video/codecs returns the worker's codec and filter availability."""
+    mock_get_client.return_value.get_codecs.return_value = CODECS_RESPONSE
+    response = client.get("/video/codecs")
+    assert response.status_code == 200
+    body = response.json()
+    assert body == CODECS_RESPONSE
+    mock_get_client.return_value.get_codecs.assert_called_once()
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_codecs_partial_availability(mock_get_client, videos):
+    """GET /video/codecs works with partial availability."""
+    mock_get_client.return_value.get_codecs.return_value = CODECS_RESPONSE_PARTIAL
+    response = client.get("/video/codecs")
+    assert response.status_code == 200
+    body = response.json()
+    assert body == CODECS_RESPONSE_PARTIAL
+    assert body["codecs"]["vp8"] is True
+    assert body["codecs"]["vp9"] is False
+    assert body["filters"]["vmaf"] is True
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_codecs_worker_failure_is_generic(mock_get_client, videos):
+    """Worker failure: 502 with a fixed message, no internal details."""
+    mock_get_client.return_value.get_codecs.side_effect = RuntimeError(
+        "FFmpeg worker /codecs unreachable: http://ffmpeg:8080 /codecs")
+    response = client.get("/video/codecs")
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Video codecs check failed"}
+
+
+def test_ffmpeg_client_get_codecs_without_service_url(monkeypatch, tmp_path):
+    """No FFMPEG_SERVICE_URL: the client raises instead of calling anything."""
+    from services.ffmpeg_client import FFmpegClient
+    monkeypatch.delenv("FFMPEG_SERVICE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        FFmpegClient(shared_data_dir=str(tmp_path)).get_codecs()
+
+
+@pytest.mark.parametrize("status,body,ok", [
+    (200, {"success": True, **CODECS_RESPONSE}, True),
+    (200, {"success": True}, False),                   # missing fields
+    (200, {"success": True, "codecs": "not a dict"}, False),
+    (200, {"success": True, "filters": "not a dict"}, False),
+    (200, {"success": False, **CODECS_RESPONSE}, False),
+    (404, {"success": False, "error": "Not found"}, False),
+    (200, ["not", "a", "dict"], False),
+    (200, ValueError("no JSON"), False),
+])
+def test_ffmpeg_client_get_codecs_calls_worker(tmp_path, status, body, ok):
+    """The client calls GET /codecs; anything but the expected structure raises."""
+    from services.ffmpeg_client import FFmpegClient
+    fc = FFmpegClient(base_url="http://ffmpeg:8080", shared_data_dir=str(tmp_path))
+
+    def fake_get(url, timeout):
+        assert url == "http://ffmpeg:8080/codecs"
+        assert timeout == 10
+        response = MagicMock(status_code=status)
+        if isinstance(body, Exception):
+            response.json.side_effect = body
+        else:
+            response.json.return_value = body
+        return response
+
+    with patch("services.ffmpeg_client.requests.get", side_effect=fake_get):
+        if ok:
+            result = fc.get_codecs()
+            assert result == CODECS_RESPONSE
+        else:
+            with pytest.raises(RuntimeError):
+                fc.get_codecs()
+    assert list(tmp_path.iterdir()) == []      # nothing written to the shared dir
+
+
+def test_ffmpeg_client_get_codecs_unreachable(tmp_path):
+    """Connection errors become RuntimeError."""
+    import requests as real_requests
+    from services.ffmpeg_client import FFmpegClient
+    fc = FFmpegClient(base_url="http://ffmpeg:8080", shared_data_dir=str(tmp_path))
+    with patch("services.ffmpeg_client.requests.get",
+               side_effect=real_requests.ConnectionError("down")):
+        with pytest.raises(RuntimeError):
+            fc.get_codecs()
+
+
 @patch(VIDEO_CLIENT_PATCH)
 def test_video_resolution_success(mock_get_client, videos):
     """The worker output is returned as an MP4 download and deleted afterwards."""

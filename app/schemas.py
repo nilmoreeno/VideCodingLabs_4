@@ -281,3 +281,24 @@ class AudioTracksResponse(BaseModel):
     filename: str = Field(..., description="Source video file name")
     audio_track_count: int = Field(..., description="Number of audio tracks")
     audio_tracks: List[AudioTrackInfo] = Field(..., description="List of audio tracks with codec, sample rate, channels, layout")
+
+
+class CodecAvailability(BaseModel):
+    """Availability of a single target codec or filter."""
+    vp8: bool = Field(..., description="libvpx (VP8) encoder available")
+    vp9: bool = Field(..., description="libvpx-vp9 (VP9) encoder available")
+    hevc: bool = Field(..., description="libx265 (HEVC/H.265) encoder available")
+    av1_aom: bool = Field(..., description="libaom-av1 (AV1) encoder available")
+    av1_svt: bool = Field(..., description="libsvtav1 (AV1) encoder available")
+
+
+class FilterAvailability(BaseModel):
+    """Availability of VMAF filters."""
+    vmaf: bool = Field(..., description="vmaf filter available")
+    libvmaf: bool = Field(..., description="libvmaf filter available")
+
+
+class CodecsResponse(BaseModel):
+    """Response for GET /video/codecs (P2 Ex 1)."""
+    codecs: CodecAvailability
+    filters: FilterAvailability

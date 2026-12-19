@@ -24,7 +24,8 @@ from app.limits import image_job
 from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoResponse,
                          VideoListResponse, VideoTracksResponse, MotionVectorsResponse,
                          YUVHistogramResponse, GOPInfoResponse, GOPCompareParams,
-                         GOPCompareResult, GOPCompareResponse, AudioTracksResponse)
+                         GOPCompareResult, GOPCompareResponse, AudioTracksResponse,
+                         CodecsResponse, CodecAvailability, FilterAvailability)
 from services.ffmpeg_client import get_ffmpeg_client, list_videos, resolve_video
 from services.video_info import summarize_probe
 
@@ -62,6 +63,23 @@ def _remove_file(path: Path) -> None:
 def video_list() -> VideoListResponse:
     """List the source videos that can be passed as `video` to other endpoints."""
     return VideoListResponse(videos=list_videos())
+
+
+@router.get("/codecs", response_model=CodecsResponse)
+def video_codecs() -> CodecsResponse:
+    """Report which target codecs (VP8, VP9, H.265, AV1) and VMAF the worker supports.
+
+    The worker caches the result of `ffmpeg -encoders` and `ffmpeg -filters`
+    at startup, so this endpoint is fast and does not run ffmpeg per request.
+    """
+    try:
+        result = get_ffmpeg_client().get_codecs()
+    except Exception as e:
+        raise public_error(502, "Video codecs check failed", e)
+    return CodecsResponse(
+        codecs=CodecAvailability(**result["codecs"]),
+        filters=FilterAvailability(**result["filters"]),
+    )
 
 
 def _target_size(preset: Optional[ResolutionPreset], width: Optional[int],

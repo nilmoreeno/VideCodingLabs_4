@@ -45,13 +45,21 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 ## Exercise 2
 
 **Prompt(s):**
+> Exercise 1, first real task:
+> Implement GET /codecs reporting which target codecs (VP8, VP9, H.265, AV1) and VMAF the worker supports, through a fixed worker operation. Exercises 2 and 3 build on it. Follow AI_CONTEXT.md fully: tests, live check with curl.exe, evidence in docs/, PROMPTS.md, incident log, list of changed files, proposed commit "feat(p2-ex1): GET /codecs (first task with the improved setup)". Keep it under about 10 minutes.
 
 **Agent log:**
-- 
+- [Full agent conversation for exercise 2](docs/agent_logs/ex02_codecs_opencode_log.md)
 
 **Verification:**
+- GET /video/codecs returns: `{"codecs":{"vp8":true,"vp9":true,"hevc":true,"av1_aom":true,"av1_svt":true},"filters":{"vmaf":false,"libvmaf":false}}`
+- All API tests pass (13 codec-related tests)
+- All worker tests pass (4 codec detection tests)
+- Full test suite runs without regressions
 
 **Manual fixes:**
+- Fixed filter parsing in worker (filter name is 2nd column, not 1st)
+- Added cache clearing in test fixtures to avoid cross-test pollution
 
 ---
 
