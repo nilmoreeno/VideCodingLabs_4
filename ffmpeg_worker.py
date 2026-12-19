@@ -123,7 +123,7 @@ BBB_AUDIO_TRACKS = (
 # operation: 15 + 90 + 3 x 30 + 30 = 225 s (the API client waits longer).
 BBB_STEP_TIMEOUT_S = 30
 
-# POST /video/encode (P2 Ex 2): encode a segment of a source video with
+# POST /video/encode (P2 Ex 2-3): encode a segment of a source video with
 # a target codec (VP8, VP9, HEVC, AV1). The codec is validated against
 # the worker's cached availability (GET /codecs). The output container
 # is fixed per codec: WebM for VP8/VP9, MP4 for HEVC and AV1.
@@ -131,7 +131,8 @@ BBB_STEP_TIMEOUT_S = 30
 VIDEO_ENCODE_DURATION_MIN_S, VIDEO_ENCODE_DURATION_MAX_S = 1, 30
 VIDEO_ENCODE_MAX_OUTPUT_BYTES = 200 * 1024 * 1024
 
-# Codec-specific settings: (encoder_name, output_suffix, extra_ffmpeg_args)
+# Codec-specific settings for CRF-based encoding (default when no bitrate specified):
+# (encoder_name, output_suffix, extra_ffmpeg_args)
 # av1_aom is slow; use a faster preset for development. av1_svt is faster.
 # VP8/VP9: libvpx / libvpx-vp9 with -crf and -b:v for quality/size balance.
 # HEVC: libx265 with -preset veryfast -crf 28 (similar quality to x264 CRF 23).
@@ -144,6 +145,36 @@ _ENCODE_CODEC_OPTS = {
     "hevc": ("libx265", ".mp4", ["-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p"]),
     "av1_aom": ("libaom-av1", ".mp4", ["-cpu-used", "4", "-crf", "35", "-pix_fmt", "yuv420p"]),
     "av1_svt": ("libsvtav1", ".mp4", ["-preset", "10", "-crf", "40", "-pix_fmt", "yuv420p"]),
+}
+
+# Codec-specific settings for CBR 2-pass encoding (when target bitrate is specified):
+# (encoder_name, output_suffix, pass1_args, pass2_args)
+# VP8/VP9: libvpx / libvpx-vp9 with 2-pass CBR
+# HEVC: libx265 with 2-pass CBR
+# AV1 (aom): libaom-av1 with 2-pass CBR
+# AV1 (svt): libsvtav1 with 2-pass CBR (uses -rc=cbr -bitrate)
+_ENCODE_CODEC_OPTS_CBR = {
+    "vp8": ("libvpx", ".webm",
+            ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+             "-deadline", "good", "-cpu-used", "2", "-pass", "1", "-passlogfile", "{logfile}"],
+            ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+             "-deadline", "good", "-cpu-used", "2", "-pass", "2", "-passlogfile", "{logfile}"]),
+    "vp9": ("libvpx-vp9", ".webm",
+            ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+             "-deadline", "good", "-cpu-used", "2", "-pass", "1", "-passlogfile", "{logfile}"],
+            ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+             "-deadline", "good", "-cpu-used", "2", "-pass", "2", "-passlogfile", "{logfile}"]),
+    "hevc": ("libx265", ".mp4",
+             ["-b:v", "{bitrate}k", "-x265-params", "pass=1:bitrate={bitrate}:vbv-maxrate={bitrate}:vbv-bufsize={bufsize}:rc-lookahead=10"],
+             ["-b:v", "{bitrate}k", "-x265-params", "pass=2:bitrate={bitrate}:vbv-maxrate={bitrate}:vbv-bufsize={bufsize}:rc-lookahead=10"]),
+    "av1_aom": ("libaom-av1", ".mp4",
+                ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+                 "-cpu-used", "4", "-pass", "1", "-passlogfile", "{logfile}"],
+                ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+                 "-cpu-used", "4", "-pass", "2", "-passlogfile", "{logfile}"]),
+    "av1_svt": ("libsvtav1", ".mp4",
+                ["-rc", "cbr", "-bitrate", "{bitrate}", "-preset", "10", "-pass", "1", "-passlogfile", "{logfile}"],
+                ["-rc", "cbr", "-bitrate", "{bitrate}", "-preset", "10", "-pass", "2", "-passlogfile", "{logfile}"]),
 }
 
 # GET /version: the version token from the first line of `ffmpeg -version`
@@ -1282,16 +1313,18 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         return info
 
     def _handle_video_encode(self, data):
-        """Encode a segment of a source video with a target codec (P2 Ex 2).
+        """Encode a segment of a source video with a target codec (P2 Ex 2-3).
 
         Input: {"input_video": name in VIDEOS_DIR, "output_file": name in DATA_DIR
         (extension fixed by codec: .webm for VP8/VP9, .mp4 for HEVC/AV1),
         "codec": one of vp8, vp9, hevc, av1_aom, av1_svt,
-        "start": int seconds (default 0), "duration": int seconds (default 10, max 30)}.
+        "start": int seconds (default 0), "duration": int seconds (default 10, max 30),
+        "bitrate": optional int kbps for 2-pass CBR encoding (enables fair comparison)}.
 
         The codec is validated against the worker's cached availability
         (GET /codecs). Only available codecs are accepted. The encoder
-        settings are fixed per codec for reproducibility.
+        settings are fixed per codec for reproducibility. When bitrate is
+        specified, 2-pass CBR encoding is used for consistent bitrate across codecs.
         """
         codec = data.get("codec")
         if not isinstance(codec, str) or codec not in _ENCODE_CODEC_OPTS:
@@ -1304,7 +1337,19 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._send_error(400, f"codec '{codec}' is not available in this worker")
             return
 
-        encoder, out_suffix, extra_args = _ENCODE_CODEC_OPTS[codec]
+        # Optional bitrate parameter for CBR 2-pass encoding
+        bitrate = data.get("bitrate")
+        use_cbr = bitrate is not None
+        if use_cbr:
+            if not isinstance(bitrate, int) or isinstance(bitrate, bool) or not (50 <= bitrate <= 50000):
+                self._send_error(400, "bitrate must be an integer between 50 and 50000 kbps")
+                return
+            if codec not in _ENCODE_CODEC_OPTS_CBR:
+                self._send_error(400, f"bitrate not supported for codec '{codec}'")
+                return
+            encoder, out_suffix, pass1_args, pass2_args = _ENCODE_CODEC_OPTS_CBR[codec]
+        else:
+            encoder, out_suffix, extra_args = _ENCODE_CODEC_OPTS[codec]
 
         start = self._int_param({"start": data.get("start", 0)}, "start",
                                 0, VIDEO_START_MAX_S)
@@ -1329,22 +1374,70 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._send_error(404, "Input video not found")
             return
 
-        # Build ffmpeg command
         # WebM (VP8/VP9) requires Vorbis/Opus audio, not AAC
         is_webm = out_suffix == ".webm"
         audio_codec = "libvorbis" if is_webm else "aac"
         audio_bitrate = "128k"
 
-        cmd = [
-            "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
-            "-ss", str(start), "-t", str(duration), "-i", input_path,
-            "-map", "0:v:0", "-map", "0:a:0?",
-            "-c:v", encoder, *extra_args,
-            "-c:a", audio_codec, "-b:a", audio_bitrate,
-            "-movflags", "+faststart", "-write_tmcd", "0",
-            "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
-        ]
-        self._send_result(self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S))
+        if use_cbr:
+            # 2-pass CBR encoding for consistent bitrate
+            # bufsize = bitrate * 2 for x265
+            bufsize = bitrate * 2
+            logfile = os.path.join(DATA_DIR, f"passlog_{uuid.uuid4().hex}")
+
+            # Pass 1
+            pass1_cmd = [
+                "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
+                "-ss", str(start), "-t", str(duration), "-i", input_path,
+                "-map", "0:v:0", "-an",  # No audio in pass 1
+                "-c:v", encoder,
+            ]
+            for arg in pass1_args:
+                formatted = arg.format(bitrate=bitrate, bufsize=bufsize, logfile=logfile)
+                pass1_cmd.append(formatted)
+            pass1_cmd.append(os.path.devnull)  # Discard pass 1 output
+
+            result = self._run_ffmpeg(pass1_cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
+            if not result.get("success"):
+                self._send_result(result)
+                return
+
+            # Pass 2
+            pass2_cmd = [
+                "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
+                "-ss", str(start), "-t", str(duration), "-i", input_path,
+                "-map", "0:v:0", "-map", "0:a:0?",
+                "-c:v", encoder,
+            ]
+            for arg in pass2_args:
+                formatted = arg.format(bitrate=bitrate, bufsize=bufsize, logfile=logfile)
+                pass2_cmd.append(formatted)
+            pass2_cmd += [
+                "-c:a", audio_codec, "-b:a", audio_bitrate,
+                "-movflags", "+faststart", "-write_tmcd", "0",
+                "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
+            ]
+            result = self._run_ffmpeg(pass2_cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
+            # Clean up passlog files
+            for ext in ("", ".log", ".mbtree"):
+                try:
+                    os.remove(logfile + ext)
+                except OSError:
+                    pass
+            self._send_result(result)
+        else:
+            # CRF-based encoding (original behavior)
+            cmd = [
+                "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
+                "-ss", str(start), "-t", str(duration), "-i", input_path,
+                "-map", "0:v:0", "-map", "0:a:0?",
+                "-c:v", encoder, *extra_args,
+                "-c:a", audio_codec, "-b:a", audio_bitrate,
+                "-movflags", "+faststart", "-write_tmcd", "0",
+                "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
+            ]
+            self._send_result(self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S))
+
 
     def _handle_version(self):
         """Report the installed ffmpeg version.

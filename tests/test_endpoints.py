@@ -4,6 +4,7 @@ Covers all endpoints: health, color, image/resize, image/chroma, jpeg/encode, ba
 """
 import io
 import json
+import sys
 import numpy as np
 from unittest.mock import patch, MagicMock
 from PIL import Image
@@ -792,7 +793,7 @@ def test_video_encode_success(mock_get_client, videos):
         assert f'filename="clip_{codec}{ext}"' in response.headers["content-disposition"]
         assert response.content == b"fake encoded bytes"
         mock_get_client.return_value.encode_video.assert_called_with(
-            "clip.mp4", codec, 0, 10)
+            "clip.mp4", codec, 0, 10, None)
         assert not out.exists()   # background task removed the temp file
         mock_get_client.reset_mock()
 
@@ -819,7 +820,7 @@ def test_video_encode_with_start_duration(mock_get_client, codec, media_type, vi
     assert response.status_code == 200
     assert response.headers["content-type"] == media_type
     mock_get_client.return_value.encode_video.assert_called_once_with(
-        "clip.mp4", codec, 5, 3)
+        "clip.mp4", codec, 5, 3, None)
     assert not out.exists()
 
 
@@ -1028,6 +1029,9 @@ def test_video_resolution_path_tricks(mock_get_client, name, videos):
     mock_get_client.return_value.resize_video.assert_not_called()
 
 
+import sys
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks require admin on Windows")
 @patch(VIDEO_CLIENT_PATCH)
 def test_video_resolution_symlink_escape(mock_get_client, videos):
     """A symlink in /videos pointing outside it is refused."""

@@ -651,12 +651,13 @@ class FFmpegClient:
         return {"audio_track_count": audio_track_count, "audio_tracks": audio_tracks}
 
     def encode_video(self, video: str, codec: str,
-                     start: int = 0, duration: int = 10) -> Path:
-        """Encode a segment of a source video with a target codec (P2 Ex 2).
+                     start: int = 0, duration: int = 10, bitrate: int = None) -> Path:
+        """Encode a segment of a source video with a target codec (P2 Ex 2-3).
 
         Calls the worker's fixed /video/encode operation. The codec must be
         one of: vp8, vp9, hevc, av1_aom, av1_svt. The output container is
         fixed per codec: .webm for VP8/VP9, .mp4 for HEVC/AV1.
+        Optional bitrate (kbps) enables 2-pass CBR encoding for fair comparison.
 
         The output file is written to the shared data dir under a uuid name;
         the caller must delete the returned file when done. On failure no
@@ -677,11 +678,15 @@ class FFmpegClient:
         output_filename = f"video_encode_{codec}_{uuid.uuid4().hex}{suffix}"
         output_path = self.shared_data_dir / output_filename
 
+        payload = {"input_video": video, "output_file": output_filename,
+                   "codec": codec, "start": start, "duration": duration}
+        if bitrate is not None:
+            payload["bitrate"] = bitrate
+
         try:
             response = requests.post(
                 f"{self.base_url}/video/encode",
-                json={"input_video": video, "output_file": output_filename,
-                      "codec": codec, "start": start, "duration": duration},
+                json=payload,
                 timeout=self.VIDEO_HTTP_TIMEOUT_S,
             )
             try:

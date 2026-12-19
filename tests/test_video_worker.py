@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import textwrap
 import threading
 from http.server import ThreadingHTTPServer
@@ -118,6 +119,7 @@ def test_video_resize_rejects_bad_input(worker, overrides):
     assert fake.commands == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks require admin on Windows")
 def test_video_resize_symlink_escape(worker):
     """A symlink in /videos pointing outside it is refused."""
     base, fake, videos_dir, _ = worker
@@ -212,6 +214,9 @@ def _check_encode_cmd(cmd, codec, videos_dir, data_dir, start=0, duration=10):
     out_suffix = encoder_opts[1]
     extra_args = encoder_opts[2]
 
+    # WebM (VP8/VP9) uses libvorbis, MP4 (HEVC/AV1) uses aac
+    audio_codec = "libvorbis" if out_suffix == ".webm" else "aac"
+
     assert cmd[0] == "ffmpeg"
     assert cmd[cmd.index("-i") + 1] == str((videos_dir / "clip.mov").resolve())
     assert cmd[-1].endswith(out_suffix)
@@ -220,7 +225,7 @@ def _check_encode_cmd(cmd, codec, videos_dir, data_dir, start=0, duration=10):
     assert cmd[cmd.index("-c:v") + 1] == encoder
     for arg in extra_args:
         assert arg in cmd
-    assert "-c:a" in cmd and cmd[cmd.index("-c:a") + 1] == "aac"
+    assert "-c:a" in cmd and cmd[cmd.index("-c:a") + 1] == audio_codec
     assert "-b:a" in cmd and cmd[cmd.index("-b:a") + 1] == "128k"
     assert "-movflags" in cmd and "+faststart" in cmd
 
@@ -292,6 +297,9 @@ def test_video_encode_unavailable_codec(encode_worker_partial):
     assert fake.commands == []
 
 
+import sys
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks require admin on Windows")
 def test_video_encode_symlink_escape(encode_worker):
     """A symlink in /videos pointing outside it is refused."""
     base, fake, videos_dir, _ = encode_worker

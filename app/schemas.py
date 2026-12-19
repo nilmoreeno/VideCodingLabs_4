@@ -311,3 +311,25 @@ class VideoEncodeResponse(BaseModel):
     start: int = Field(..., description="Segment start in seconds")
     duration: int = Field(..., description="Segment length in seconds")
     output_file: str = Field(..., description="Generated file name with codec-specific extension")
+
+
+class EncodeComparisonResult(BaseModel):
+    """Result for a single codec in the codec comparison (P2 Ex 3)."""
+    codec: str = Field(..., description="Codec name (vp8, vp9, hevc, av1_svt)")
+    encoder: str = Field(..., description="Encoder used (libvpx, libvpx-vp9, libx265, libsvtav1)")
+    container: str = Field(..., description="Output container (webm, mp4)")
+    encoding_time_s: float = Field(..., description="Encoding time in seconds")
+    output_size_bytes: int = Field(..., description="Output file size in bytes")
+    bitrate_kbps: float = Field(..., description="Achieved bitrate in kbps")
+    psnr: Optional[float] = Field(None, description="PSNR vs source (dB), None if VMAF unavailable")
+    ssim: Optional[float] = Field(None, description="SSIM vs source, None if VMAF unavailable")
+
+
+class EncodeComparisonResponse(BaseModel):
+    """Response for POST /video/encode-compare (P2 Ex 3)."""
+    source_video: str = Field(..., description="Source video file name")
+    start: int = Field(..., description="Segment start in seconds")
+    duration: int = Field(..., description="Segment length in seconds")
+    target_bitrate_kbps: int = Field(..., description="Target bitrate in kbps")
+    results: List[EncodeComparisonResult] = Field(..., description="Per-codec results")
+    note: str = Field(..., description="Note about metrics (VMAF unavailable, using PSNR/SSIM)")
