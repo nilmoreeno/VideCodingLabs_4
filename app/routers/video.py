@@ -8,6 +8,7 @@ GET  /video/info        codec, profile/level, bitrate, fps, pix_fmt... via ffpro
 POST /video/bbb-container  20 s cut + AAC mono / MP3 stereo / AC3 tracks in one MP4 (Ex 5)
 POST /video/encode      transcode to VP8, VP9, HEVC, AV1 (P2 Ex 2)
 POST /video/encode-compare  codec comparison at same bitrate (P2 Ex 3)
+POST /video/ladder      encoding ladder 1080p/720p/480p/360p, kept in ./outputs (P2 Ex 4)
 
 Source videos are referenced by plain file name only and resolved inside
 /videos (mounted read-only). FFmpeg runs only in the worker.
@@ -30,8 +31,9 @@ from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoRespo
                          GOPCompareResult, GOPCompareResponse, AudioTracksResponse,
                          CodecsResponse, CodecAvailability, FilterAvailability,
                          VideoEncodeResponse, EncodeComparisonResponse,
-                         EncodeComparisonResult)
+                         EncodeComparisonResult, LadderResponse)
 from services.ffmpeg_client import get_ffmpeg_client, list_videos, resolve_video
+from services.ladder import LADDER_CODECS, RUNG_SIZES, run_ladder
 from services.video_info import summarize_probe
 
 router = APIRouter(prefix="/video", tags=["video"])
@@ -51,12 +53,8 @@ class ResolutionPreset(str, Enum):
     p1080 = "1080p"
 
 
-PRESET_SIZES = {
-    ResolutionPreset.p360: (640, 360),
-    ResolutionPreset.p480: (854, 480),
-    ResolutionPreset.p720: (1280, 720),
-    ResolutionPreset.p1080: (1920, 1080),
-}
+# Same sizes as the encoding ladder rungs (P2 Ex 4), defined once in services/ladder.py
+PRESET_SIZES = {preset: RUNG_SIZES[preset.value] for preset in ResolutionPreset}
 
 
 def _remove_file(path: Path) -> None:
@@ -93,6 +91,7 @@ def video_codecs() -> CodecsResponse:
 
 class EncodeCodec(str, Enum):
     """Target video codecs for encoding (whitelist; checked against worker availability)."""
+    h264 = "h264"   # P2 Ex 4 (ladder default)
     vp8 = "vp8"
     vp9 = "vp9"
     hevc = "hevc"
@@ -102,6 +101,7 @@ class EncodeCodec(str, Enum):
 
 # Codec to output extension mapping (must match worker's _ENCODE_CODEC_OPTS)
 _ENCODE_CODEC_EXT = {
+    EncodeCodec.h264: ".mp4",
     EncodeCodec.vp8: ".webm",
     EncodeCodec.vp9: ".webm",
     EncodeCodec.hevc: ".mp4",
@@ -111,6 +111,7 @@ _ENCODE_CODEC_EXT = {
 
 # Encoder descriptions for the response
 _ENCODE_CODEC_DESC = {
+    EncodeCodec.h264: "libx264 (H.264), preset veryfast, CRF 23, yuv420p",
     EncodeCodec.vp8: "libvpx (VP8), CRF 30, 1M bitrate, deadline good, cpu-used 2",
     EncodeCodec.vp9: "libvpx-vp9 (VP9), CRF 30, 1M bitrate, deadline good, cpu-used 2",
     EncodeCodec.hevc: "libx265 (HEVC), preset veryfast, CRF 28, yuv420p",
@@ -300,6 +301,68 @@ def encode_compare(
         results=results,
         note=VMAF_NOTE,
     )
+
+
+# ============================================================
+# P2 Ex 4: POST /video/ladder - encoding ladder
+# ============================================================
+
+LADDER_DURATION_DEFAULT_S = 10
+VP8_LADDER_MESSAGE = ("vp8 is not supported for the ladder: every rung is MP4 + AAC "
+                      "and VP8 cannot be stored in MP4. Use h264, vp9, hevc, av1_aom or av1_svt.")
+
+
+@router.post("/ladder", response_model=LadderResponse)
+@image_job
+def encoding_ladder(
+    video: str = Query(..., max_length=255,
+                       description="Source video file name, see GET /video/list"),
+    codec: EncodeCodec = Query(EncodeCodec.h264,
+                               description="h264 (default), vp9, hevc, av1_aom or av1_svt"),
+    start: int = Query(0, ge=0, le=START_MAX_S, description="Start time in seconds"),
+    duration: int = Query(LADDER_DURATION_DEFAULT_S, ge=1, le=DURATION_MAX_S,
+                          description="Segment length in seconds (max 30)"),
+) -> LadderResponse:
+    """Encode one segment as an encoding ladder: 1080p, 720p, 480p and 360p.
+
+    Every rung is MP4 (video 2-pass at the rung's bitrate + AAC 128k) with a
+    keyframe every 2 s, so the rungs can be packaged together as HLS/DASH.
+    Rungs taller than the source are skipped (no upscaling). The renditions
+    are kept in ./outputs/<job_id>/ with a manifest.json; the response lists
+    each rung's path relative to ./outputs. Ladder and justification:
+    docs/exercise4_ladder.md.
+    """
+    if codec.value not in LADDER_CODECS:
+        raise HTTPException(422, VP8_LADDER_MESSAGE)
+    source = _source_video(video)
+    client = get_ffmpeg_client()
+
+    try:
+        available = client.get_codecs()["codecs"].get(codec.value, False)
+    except Exception as e:
+        raise public_error(502, "Video codecs check failed", e)
+    if not available:
+        raise HTTPException(400, f"Codec '{codec.value}' is not available in the worker")
+
+    # Source height (no upscaling) and frame rate (fixed 2 s GOP)
+    try:
+        summary = summarize_probe(client.probe_video(source.name))
+    except Exception as e:
+        raise public_error(502, "Video probe failed", e)
+    stream = summary["video"] or {}
+    if not stream.get("fps"):
+        raise HTTPException(400, "The source video has no usable frame rate")
+
+    result = run_ladder(client, source.name, codec.value, start, duration,
+                        source_height=stream.get("height"), fps=stream["fps"],
+                        outputs_dir=client.outputs_dir)
+    statuses = {rung["status"] for rung in result["rungs"]}
+    if statuses == {"skipped"}:
+        raise HTTPException(400, "The source is smaller than the lowest rung (no upscaling)")
+    if "done" not in statuses:
+        raise public_error(502, "Encoding ladder failed",
+                           RuntimeError(f"no rung encoded for {result['job_id']}"))
+    return LadderResponse(**result)
 
 
 def _target_size(preset: Optional[ResolutionPreset], width: Optional[int],

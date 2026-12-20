@@ -140,7 +140,9 @@ VIDEO_ENCODE_MAX_OUTPUT_BYTES = 200 * 1024 * 1024
 # AV1 (svt): libsvtav1 with -preset 10 (fastest), -crf 40 (faster for dev).
 # NOTE: AV1 encoders are very slow; for testing use short durations and fast presets.
 _ENCODE_CODEC_OPTS = {
-    "vp8": ("libvpx", ".webm", ["-crf", "30", "-b:v", "1M", "-deadline", "good", "-cpu-used", "2"]),
+    # h264 added in P2 Ex 4 (encoding ladder): same x264 settings as /video/resize
+    "h264": ("libx264", ".mp4", ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]),
+    "vp8":("libvpx", ".webm", ["-crf", "30", "-b:v", "1M", "-deadline", "good", "-cpu-used", "2"]),
     "vp9": ("libvpx-vp9", ".webm", ["-crf", "30", "-b:v", "1M", "-deadline", "good", "-cpu-used", "2"]),
     "hevc": ("libx265", ".mp4", ["-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p"]),
     "av1_aom": ("libaom-av1", ".mp4", ["-cpu-used", "4", "-crf", "35", "-pix_fmt", "yuv420p"]),
@@ -154,7 +156,16 @@ _ENCODE_CODEC_OPTS = {
 # AV1 (aom): libaom-av1 with 2-pass CBR
 # AV1 (svt): libsvtav1 with 2-pass CBR (uses -rc=cbr -bitrate)
 _ENCODE_CODEC_OPTS_CBR = {
-    "vp8": ("libvpx", ".webm",
+    # h264 (P2 Ex 4): 2-pass ABR capped at the target with a 2x VBV buffer
+    # https://trac.ffmpeg.org/wiki/Encode/H.264#twopass
+    "h264": ("libx264", ".mp4",
+             ["-b:v", "{bitrate}k", "-maxrate", "{bitrate}k", "-bufsize", "{bufsize}k",
+              "-preset", "veryfast", "-pix_fmt", "yuv420p",
+              "-pass", "1", "-passlogfile", "{logfile}"],
+             ["-b:v", "{bitrate}k", "-maxrate", "{bitrate}k", "-bufsize", "{bufsize}k",
+              "-preset", "veryfast", "-pix_fmt", "yuv420p",
+              "-pass", "2", "-passlogfile", "{logfile}"]),
+    "vp8":("libvpx", ".webm",
             ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
              "-deadline", "good", "-cpu-used", "2", "-pass", "1", "-passlogfile", "{logfile}"],
             ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
@@ -177,6 +188,48 @@ _ENCODE_CODEC_OPTS_CBR = {
                 ["-rc", "cbr", "-bitrate", "{bitrate}", "-preset", "10", "-pass", "2", "-passlogfile", "{logfile}"]),
 }
 
+# P2 Ex 4 (encoding ladder) options of /video/encode, all optional:
+# - width/height: scale to exactly that size (same bounds and even rule as
+#   /video/resize)
+# - gop: fixed keyframe interval in frames, so every rung of a ladder has
+#   its keyframes at the same timestamps (needed to switch renditions in
+#   HLS/DASH, P2 Ex 5). Scene-cut keyframes are switched off as well.
+# - container: "mp4" puts VP9 in MP4 with AAC like the other rungs (VP8 has
+#   no MP4 mapping in ffmpeg's muxer, so it stays WebM-only)
+# - output_dir: a server-made folder name "ladder_<32 hex>" inside
+#   OUTPUTS_DIR (./outputs on the host); the renditions are kept there
+ENCODE_GOP_MIN, ENCODE_GOP_MAX = 1, 600
+ENCODE_MP4_CODECS = ("h264", "vp9", "hevc", "av1_aom", "av1_svt")
+OUTPUTS_DIR = os.environ.get("OUTPUTS_DIR", "/outputs")
+OUTPUT_DIR_RE = re.compile(r"^ladder_[0-9a-f]{32}$")
+
+
+def _gop_args(codec, args, gop):
+    """Encoder args with a fixed GOP of `gop` frames and no scene-cut keyframes.
+
+    x264: -g/-keyint_min/-sc_threshold 0 (https://trac.ffmpeg.org/wiki/Encode/H.264).
+    x265 ignores -sc_threshold, so keyint/min-keyint/scenecut go into
+    -x265-params (https://x265.readthedocs.io/en/master/cli.html#gop-structure);
+    an existing -x265-params value (2-pass) is extended, not duplicated.
+    libvpx-vp9 / libaom-av1 map -g/-keyint_min to kf_max_dist/kf_min_dist;
+    libsvtav1 maps -g to its intra period.
+    """
+    args = list(args)
+    if gop is None:
+        return args
+    if codec == "hevc":
+        extra = f"keyint={gop:d}:min-keyint={gop:d}:scenecut=0"
+        if "-x265-params" in args:
+            i = args.index("-x265-params") + 1
+            args[i] = f"{args[i]}:{extra}"
+        else:
+            args += ["-x265-params", extra]
+        return args
+    args += ["-g", str(gop), "-keyint_min", str(gop)]
+    if codec == "h264":
+        args += ["-sc_threshold", "0"]
+    return args
+
 # GET /version: the version token from the first line of `ffmpeg -version`
 # ("ffmpeg version 5.1.6-0+deb12u1 Copyright ..."). Only a short token made of
 # these characters is ever sent back, never ffmpeg's raw output (Ex 10, H).
@@ -186,6 +239,7 @@ FFMPEG_VERSION_RE = re.compile(r"^ffmpeg version ([A-Za-z0-9.+~_:-]{1,64})(?=\s|
 # The worker runs ffmpeg -encoders / -filters once at startup and caches the
 # result; the endpoint just returns the cached data (no ffmpeg run per request).
 _TARGET_CODECS = {
+    "h264": "libx264",   # P2 Ex 4 (ladder default)
     "vp8": "libvpx",
     "vp9": "libvpx-vp9",
     "hevc": "libx265",
@@ -232,6 +286,23 @@ def safe_video_path(name):
     if not isinstance(name, str) or not name.lower().endswith(VIDEO_EXTENSIONS):
         return None
     return _plain_name_in(VIDEOS_DIR, name)
+
+
+def safe_output_path(output_dir, name):
+    """Path for `name` inside OUTPUTS_DIR/output_dir (created if needed), or None (P2 Ex 4).
+
+    output_dir must be a server-made "ladder_<32 hex>" name; both parts go
+    through _plain_name_in, so no traversal or symlink escape is possible.
+    """
+    if not isinstance(output_dir, str) or not OUTPUT_DIR_RE.match(output_dir):
+        return None
+    folder = _plain_name_in(OUTPUTS_DIR, output_dir)
+    # check the file name too before creating the folder (no empty folders
+    # left behind by a rejected request)
+    if folder is None or _plain_name_in(OUTPUTS_DIR, name) is None:
+        return None
+    os.makedirs(folder, exist_ok=True)
+    return _plain_name_in(folder, name)
 
 
 def parse_metric(metric, stderr):
@@ -522,6 +593,22 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             return None
         return value
 
+    def _even_size(self, data):
+        """(width, height) from data, both in range and even, or send 400 and return None.
+
+        Shared by /video/resize and /video/encode: yuv420p needs even sizes.
+        """
+        width = self._int_param(data, "width", VIDEO_WIDTH_MIN, VIDEO_WIDTH_MAX)
+        if width is None:
+            return None
+        height = self._int_param(data, "height", VIDEO_HEIGHT_MIN, VIDEO_HEIGHT_MAX)
+        if height is None:
+            return None
+        if width % 2 or height % 2:
+            self._send_error(400, "width and height must be even")
+            return None
+        return width, height
+
     def _io_paths(self, data, in_key, out_key, out_suffixes):
         """Resolve input/output paths; send 400/404 and return None on error."""
         input_file = data.get(in_key)
@@ -609,15 +696,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         Only validated ints reach the command: width/height (even, so
         yuv420p H.264 can encode them), start and duration in seconds.
         """
-        width = self._int_param(data, "width", VIDEO_WIDTH_MIN, VIDEO_WIDTH_MAX)
-        if width is None:
+        size = self._even_size(data)
+        if size is None:
             return
-        height = self._int_param(data, "height", VIDEO_HEIGHT_MIN, VIDEO_HEIGHT_MAX)
-        if height is None:
-            return
-        if width % 2 or height % 2:
-            self._send_error(400, "width and height must be even")
-            return
+        width, height = size
         start = self._int_param({"start": data.get("start", 0)}, "start",
                                 0, VIDEO_START_MAX_S)
         if start is None:
@@ -1313,18 +1395,22 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         return info
 
     def _handle_video_encode(self, data):
-        """Encode a segment of a source video with a target codec (P2 Ex 2-3).
+        """Encode a segment of a source video with a target codec (P2 Ex 2-4).
 
-        Input: {"input_video": name in VIDEOS_DIR, "output_file": name in DATA_DIR
-        (extension fixed by codec: .webm for VP8/VP9, .mp4 for HEVC/AV1),
-        "codec": one of vp8, vp9, hevc, av1_aom, av1_svt,
+        Input: {"input_video": name in VIDEOS_DIR, "output_file": plain name
+        (extension fixed by codec: .webm for VP8/VP9, .mp4 for H.264/HEVC/AV1),
+        "codec": one of h264, vp8, vp9, hevc, av1_aom, av1_svt,
         "start": int seconds (default 0), "duration": int seconds (default 10, max 30),
-        "bitrate": optional int kbps for 2-pass CBR encoding (enables fair comparison)}.
+        "bitrate": optional int kbps for 2-pass encoding (enables fair comparison)}.
+
+        Optional (P2 Ex 4, encoding ladder): "width"/"height" (even ints),
+        "gop" (int frames, fixed keyframe interval), "container": "mp4"
+        (VP9 in MP4 + AAC), "output_dir": "ladder_<32 hex>" (output kept in
+        OUTPUTS_DIR/output_dir instead of DATA_DIR).
 
         The codec is validated against the worker's cached availability
         (GET /codecs). Only available codecs are accepted. The encoder
-        settings are fixed per codec for reproducibility. When bitrate is
-        specified, 2-pass CBR encoding is used for consistent bitrate across codecs.
+        settings are fixed per codec for reproducibility.
         """
         codec = data.get("codec")
         if not isinstance(codec, str) or codec not in _ENCODE_CODEC_OPTS:
@@ -1337,7 +1423,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._send_error(400, f"codec '{codec}' is not available in this worker")
             return
 
-        # Optional bitrate parameter for CBR 2-pass encoding
+        # Optional bitrate parameter for 2-pass encoding
         bitrate = data.get("bitrate")
         use_cbr = bitrate is not None
         if use_cbr:
@@ -1360,84 +1446,101 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         if duration is None:
             return
 
+        # P2 Ex 4: optional scaling, fixed GOP and MP4 container
+        scale_args = []
+        if "width" in data or "height" in data:
+            size = self._even_size(data)
+            if size is None:
+                return
+            # setsar=1: exactly the requested pixel size, square pixels
+            scale_args = ["-vf", f"scale={size[0]:d}:{size[1]:d},setsar=1"]
+        gop = None
+        if data.get("gop") is not None:
+            gop = self._int_param(data, "gop", ENCODE_GOP_MIN, ENCODE_GOP_MAX)
+            if gop is None:
+                return
+        container = data.get("container")
+        if container is not None:
+            if container != "mp4" or codec not in ENCODE_MP4_CODECS:
+                self._send_error(400, "container must be mp4, for h264, vp9, hevc or av1 only")
+                return
+            out_suffix = ".mp4"
+
         output_name = data.get("output_file")
         if not isinstance(output_name, str) or not output_name.lower().endswith(out_suffix):
             self._send_error(400, f"output_file must end with {out_suffix}")
             return
 
         input_path = safe_video_path(data.get("input_video"))
-        output_path = safe_path(output_name)
-        if input_path is None or output_path is None:
+        if input_path is None:
             self._send_error(400, "File names must be plain names inside the video/shared directory")
             return
         if not os.path.isfile(input_path):
             self._send_error(404, "Input video not found")
             return
+        if data.get("output_dir") is not None:
+            output_path = safe_output_path(data.get("output_dir"), output_name)
+        else:
+            output_path = safe_path(output_name)
+        if output_path is None:
+            self._send_error(400, "File names must be plain names inside the video/shared directory")
+            return
 
-        # WebM (VP8/VP9) requires Vorbis/Opus audio, not AAC
+        # WebM requires Vorbis/Opus audio; MP4 (every ladder rung) gets AAC
         is_webm = out_suffix == ".webm"
         audio_codec = "libvorbis" if is_webm else "aac"
         audio_bitrate = "128k"
 
+        input_args = [
+            "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
+            "-ss", str(start), "-t", str(duration), "-i", input_path,
+        ]
+        output_args = [
+            "-c:a", audio_codec, "-b:a", audio_bitrate,
+            "-movflags", "+faststart", "-write_tmcd", "0",
+            "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
+        ]
+
         if use_cbr:
-            # 2-pass CBR encoding for consistent bitrate
-            # bufsize = bitrate * 2 for x265
+            # 2-pass encoding for a consistent bitrate
+            # bufsize = bitrate * 2 (x264 / x265 VBV buffer)
             bufsize = bitrate * 2
             logfile = os.path.join(DATA_DIR, f"passlog_{uuid.uuid4().hex}")
 
-            # Pass 1
-            pass1_cmd = [
-                "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
-                "-ss", str(start), "-t", str(duration), "-i", input_path,
-                "-map", "0:v:0", "-an",  # No audio in pass 1
-                "-c:v", encoder,
-            ]
-            for arg in pass1_args:
-                formatted = arg.format(bitrate=bitrate, bufsize=bufsize, logfile=logfile)
-                pass1_cmd.append(formatted)
-            pass1_cmd.append(os.path.devnull)  # Discard pass 1 output
+            def fill(args):
+                return [arg.format(bitrate=bitrate, bufsize=bufsize, logfile=logfile)
+                        for arg in args]
 
-            result = self._run_ffmpeg(pass1_cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
-            if not result.get("success"):
-                self._send_result(result)
-                return
-
-            # Pass 2
-            pass2_cmd = [
-                "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
-                "-ss", str(start), "-t", str(duration), "-i", input_path,
-                "-map", "0:v:0", "-map", "0:a:0?",
-                "-c:v", encoder,
-            ]
-            for arg in pass2_args:
-                formatted = arg.format(bitrate=bitrate, bufsize=bufsize, logfile=logfile)
-                pass2_cmd.append(formatted)
-            pass2_cmd += [
-                "-c:a", audio_codec, "-b:a", audio_bitrate,
-                "-movflags", "+faststart", "-write_tmcd", "0",
-                "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
-            ]
-            result = self._run_ffmpeg(pass2_cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
-            # Clean up passlog files
-            for ext in ("", ".log", ".mbtree"):
-                try:
-                    os.remove(logfile + ext)
-                except OSError:
-                    pass
+            try:
+                # Pass 1: video only, same scale and GOP as pass 2, output discarded
+                pass1_cmd = [*input_args, "-map", "0:v:0", "-an", *scale_args,
+                             "-c:v", encoder, *_gop_args(codec, fill(pass1_args), gop),
+                             "-f", "null", os.path.devnull]
+                result = self._run_ffmpeg(pass1_cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
+                if result.get("success"):
+                    pass2_cmd = [*input_args, "-map", "0:v:0", "-map", "0:a:0?", *scale_args,
+                                 "-c:v", encoder, *_gop_args(codec, fill(pass2_args), gop),
+                                 *output_args]
+                    result = self._run_ffmpeg(pass2_cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
+            finally:
+                # Pass logs: libvpx/x264 append "-0.log" (+ ".mbtree"), so
+                # remove every file that starts with the log name
+                prefix = os.path.basename(logfile)
+                for entry in os.listdir(DATA_DIR):
+                    if entry.startswith(prefix):
+                        try:
+                            os.remove(os.path.join(DATA_DIR, entry))
+                        except OSError:
+                            pass
             self._send_result(result)
         else:
             # CRF-based encoding (original behavior)
             cmd = [
-                "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
-                "-ss", str(start), "-t", str(duration), "-i", input_path,
-                "-map", "0:v:0", "-map", "0:a:0?",
-                "-c:v", encoder, *extra_args,
-                "-c:a", audio_codec, "-b:a", audio_bitrate,
-                "-movflags", "+faststart", "-write_tmcd", "0",
-                "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
+                *input_args, "-map", "0:v:0", "-map", "0:a:0?", *scale_args,
+                "-c:v", encoder, *_gop_args(codec, extra_args, gop),
+                *output_args,
             ]
             self._send_result(self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S))
-
 
     def _handle_version(self):
         """Report the installed ffmpeg version.

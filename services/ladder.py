@@ -1,0 +1,165 @@
+"""Encoding ladder (P2 Ex 4): one source segment, several resolution/bitrate rungs.
+
+No FastAPI and no ffmpeg here. run_ladder() only composes the existing
+FFmpegClient.encode_video() (P2 Ex 2-3), adding scale, a target bitrate per
+rung and a fixed GOP. Each rung is reported through an optional on_progress
+callback, so the same loop can later run inside a background job with a
+progress bar (P2 Ex 6) without being rewritten.
+
+The renditions are kept in <outputs_dir>/<job_id>/ (./outputs on the host,
+git-ignored) together with manifest.json, because P2 Ex 5 packages them as
+HLS/DASH. The justification of the ladder is in docs/exercise4_ladder.md.
+"""
+import json
+import logging
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Rung:
+    """One rendition of the ladder: name, frame size and H.264 video bitrate."""
+    name: str
+    width: int
+    height: int
+    h264_kbps: int
+
+
+# 16:9 sizes, even (854 instead of 853.3), also used by POST /video/resolution
+RUNG_SIZES = {
+    "1080p": (1920, 1080),
+    "720p": (1280, 720),
+    "480p": (854, 480),
+    "360p": (640, 360),
+}
+
+# Video bitrates for H.264, highest rung first (see docs/exercise4_ladder.md)
+H264_LADDER_KBPS = {"1080p": 4500, "720p": 2500, "480p": 1200, "360p": 700}
+
+LADDER = tuple(Rung(name, *RUNG_SIZES[name], kbps) for name, kbps in H264_LADDER_KBPS.items())
+
+# ASSUMPTIONS, not measured in this repo: bitrate needed for similar quality,
+# relative to H.264 (see docs/exercise4_ladder.md). hevc 0.75 follows the
+# ratio of the HEVC and H.264 tables of the Apple HLS Authoring Spec, item
+# 1.25 (https://developer.apple.com/documentation/http-live-streaming/
+# hls-authoring-specification-for-apple-devices); vp9 and av1 have NO
+# verified source yet. VP8 is not in the ladder: every rung is MP4 + AAC,
+# and VP8 cannot be muxed into MP4.
+CODEC_BITRATE_FACTOR = {
+    "h264": 1.0,
+    "vp9": 0.65,
+    "hevc": 0.75,
+    "av1_aom": 0.55,
+    "av1_svt": 0.55,
+}
+LADDER_CODECS = tuple(CODEC_BITRATE_FACTOR)
+
+# Keyframe every 2 s in every rung, so the renditions can be cut into
+# segments at the same timestamps and switched (HLS/DASH, P2 Ex 5)
+GOP_SECONDS = 2
+GOP_MIN_FRAMES, GOP_MAX_FRAMES = 1, 600   # same bounds as the worker's "gop"
+
+AUDIO = "aac 128k"   # every rung (fixed by the worker for MP4 outputs)
+
+
+def target_kbps(rung: Rung, codec: str) -> int:
+    """Video bitrate of a rung for a codec (H.264 bitrate x codec factor)."""
+    return int(round(rung.h264_kbps * CODEC_BITRATE_FACTOR[codec]))
+
+
+def gop_frames(fps: Optional[float]) -> int:
+    """GOP length in frames for a GOP_SECONDS keyframe interval at `fps`.
+
+    Raises:
+        ValueError: the frame rate is unknown or not positive.
+    """
+    if fps is None or fps <= 0:
+        raise ValueError("unknown frame rate")
+    return max(GOP_MIN_FRAMES, min(GOP_MAX_FRAMES, int(round(fps * GOP_SECONDS))))
+
+
+def new_job_id() -> str:
+    """Server-made folder name for one ladder run (the worker only accepts this form)."""
+    return f"ladder_{uuid.uuid4().hex}"
+
+
+def run_ladder(client: Any, video: str, codec: str, start: int, duration: int,
+               source_height: Optional[int], fps: Optional[float], outputs_dir: Path,
+               job_id: Optional[str] = None,
+               on_progress: Optional[Callable[[int, int, Dict[str, Any]], None]] = None
+               ) -> Dict[str, Any]:
+    """Encode every rung of LADDER, one after the other, and write manifest.json.
+
+    Rungs taller than the source are skipped (no upscaling). A failing rung
+    is reported as "failed" (details only in the log) and the other rungs
+    still run; the files already encoded are kept.
+
+    Args:
+        client: an FFmpegClient (anything with the same encode_video()).
+        video: source video file name in /videos.
+        codec: one of LADDER_CODECS.
+        source_height: height of the source in pixels (None: never skip).
+        fps: source frame rate, for the fixed GOP.
+        outputs_dir: base folder of the kept renditions.
+        job_id: folder name (default: a new "ladder_<hex>").
+        on_progress: called as on_progress(done, total, rung_result) after each rung.
+
+    Returns:
+        The summary that is also saved as <outputs_dir>/<job_id>/manifest.json.
+
+    Raises:
+        ValueError: codec not in LADDER_CODECS or unknown frame rate.
+    """
+    if codec not in CODEC_BITRATE_FACTOR:
+        raise ValueError("codec not supported for the ladder")
+    gop = gop_frames(fps)
+    job_id = job_id or new_job_id()
+    rungs = []
+    for done, rung in enumerate(LADDER, start=1):
+        name = f"{rung.name}_{codec}.mp4"
+        result = {
+            "name": rung.name, "width": rung.width, "height": rung.height,
+            "target_video_kbps": target_kbps(rung, codec),
+            "status": "skipped", "path": None, "size_bytes": None,
+            "total_kbps": None, "encode_time_s": None,
+        }
+        if source_height is None or rung.height <= source_height:
+            began = time.monotonic()
+            try:
+                path = client.encode_video(
+                    video, codec, start, duration, bitrate=result["target_video_kbps"],
+                    width=rung.width, height=rung.height, gop=gop, container="mp4",
+                    output_dir=job_id, output_name=name)
+                size = path.stat().st_size
+            except Exception:
+                logger.exception("ladder %s: rung %s failed", job_id, rung.name)
+                result["status"] = "failed"
+            else:
+                result.update(
+                    status="done",
+                    path=f"{job_id}/{name}",   # relative to the outputs folder
+                    size_bytes=size,
+                    # whole file (video + AAC audio) over the segment length
+                    total_kbps=round(size * 8 / duration / 1000, 1),
+                    encode_time_s=round(time.monotonic() - began, 1),
+                )
+        rungs.append(result)
+        if on_progress is not None:
+            on_progress(done, len(LADDER), result)
+
+    summary = {
+        "job_id": job_id, "source_video": video, "codec": codec,
+        "start": start, "duration": duration, "source_height": source_height,
+        "gop_frames": gop, "gop_seconds": GOP_SECONDS, "audio": AUDIO,
+        "rungs": rungs,
+    }
+    if any(r["status"] == "done" for r in rungs):
+        folder = Path(outputs_dir) / job_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "manifest.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary

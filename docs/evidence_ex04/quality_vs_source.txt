@@ -1,0 +1,9 @@
+# P2 Ex 4, 2026-12-20. Each rung upscaled to 1920x1080 (bicubic) vs the source segment
+# big_buck_bunny_1080p_h264.mov -ss 60 -t 10, ffmpeg psnr + ssim filters (run in the ffmpeg container):
+#   ffmpeg -i <rung>.mp4 -ss 60 -t 10 -i /videos/big_buck_bunny_1080p_h264.mov -filter_complex \
+#   "[0:v]scale=1920:1080:flags=bicubic,split[a1][a2];[1:v]split[b1][b2];[a1][b1]psnr;[a2][b2]ssim" -f null -
+# Columns: rung, SSIM All, PSNR average (dB)
+1080p All:0.994228 average:49.542915 
+720p All:0.988926 average:46.093778 
+480p All:0.982689 average:43.101370 
+360p All:0.975201 average:40.715775 

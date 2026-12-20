@@ -1,0 +1,409 @@
+"""Tests for the encoding ladder (P2 Ex 4).
+
+- Worker /video/encode ladder options (width/height, gop, container,
+  output_dir) with FakeFFmpeg, like tests/test_video_worker.py.
+- services/ladder.py run_ladder() with a fake client (no HTTP, no ffmpeg).
+- POST /video/ladder with the FFmpeg client mocked, like tests/test_endpoints.py.
+- One real-ffmpeg effect test (skipped in the API image): the rungs really
+  have the requested sizes, falling bitrates and keyframes at the same times.
+"""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
+from fastapi.testclient import TestClient
+
+import ffmpeg_worker
+from app.main import app
+from services import ladder
+from test_video_worker import FakeFFmpeg, _start_worker
+
+api = TestClient(app)
+VIDEO_CLIENT_PATCH = "app.routers.video.get_ffmpeg_client"
+JOB = "ladder_" + "a" * 32
+
+ALL_CODECS = {"codecs": {"h264": True, "vp8": True, "vp9": True, "hevc": True,
+                         "av1_aom": True, "av1_svt": True},
+              "filters": {"vmaf": False, "libvmaf": False}}
+
+
+# ============================================================
+# Worker: /video/encode ladder options
+# ============================================================
+
+class FakePassFFmpeg(FakeFFmpeg):
+    """FakeFFmpeg that also writes the pass-log files x264/libvpx would leave."""
+
+    def __call__(self, cmd, **kwargs):
+        if "-passlogfile" in cmd:
+            log = cmd[cmd.index("-passlogfile") + 1]
+            Path(log + "-0.log").write_text("stats")
+            Path(log + "-0.log.mbtree").write_text("mbtree")
+        return super().__call__(cmd, **kwargs)
+
+
+@pytest.fixture
+def ladder_worker(tmp_path, monkeypatch):
+    """Worker with faked ffmpeg, every codec available and OUTPUTS_DIR in tmp."""
+    fake = FakePassFFmpeg()
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    monkeypatch.setattr(ffmpeg_worker, "get_codecs", lambda: ALL_CODECS)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    monkeypatch.setattr(ffmpeg_worker, "OUTPUTS_DIR", str(outputs))
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    (videos_dir / "clip.mov").write_bytes(b"fake video")
+    yield base, fake, data_dir, outputs
+    server.shutdown()
+    server.server_close()
+
+
+def _encode(base, **overrides):
+    payload = {"input_video": "clip.mov", "output_file": "out.mp4", "codec": "h264",
+               "start": 0, "duration": 4, **overrides}
+    return requests.post(f"{base}/video/encode", json=payload, timeout=5)
+
+
+def _after(cmd, flag):
+    return cmd[cmd.index(flag) + 1]
+
+
+def test_worker_h264_scale_gop_crf(ladder_worker):
+    """h264 + width/height + gop: scale filter, fixed GOP, no scene-cut keyframes, AAC."""
+    base, fake, data_dir, _ = ladder_worker
+    r = _encode(base, width=1280, height=720, gop=48)
+    assert r.status_code == 200 and r.json() == {"success": True}
+    cmd = fake.commands[0]
+    assert _after(cmd, "-c:v") == "libx264"
+    assert _after(cmd, "-vf") == "scale=1280:720,setsar=1"
+    assert (_after(cmd, "-g"), _after(cmd, "-keyint_min"), _after(cmd, "-sc_threshold")) \
+        == ("48", "48", "0")
+    assert (_after(cmd, "-c:a"), _after(cmd, "-b:a")) == ("aac", "128k")
+    assert cmd[-1] == str((data_dir / "out.mp4").resolve())
+
+
+def test_worker_two_pass_into_output_dir_cleans_pass_logs(ladder_worker):
+    """2-pass: both passes scaled with the same GOP; output kept in outputs/<job>; logs removed."""
+    base, fake, data_dir, outputs = ladder_worker
+    r = _encode(base, bitrate=2500, width=1280, height=720, gop=48, container="mp4",
+                output_dir=JOB, output_file="720p_h264.mp4")
+    assert r.status_code == 200
+    pass1, pass2 = fake.commands
+    for cmd in (pass1, pass2):
+        assert _after(cmd, "-vf") == "scale=1280:720,setsar=1"
+        assert _after(cmd, "-g") == "48" and _after(cmd, "-sc_threshold") == "0"
+        assert _after(cmd, "-b:v") == "2500k" and _after(cmd, "-maxrate") == "2500k"
+        assert _after(cmd, "-bufsize") == "5000k"
+    assert _after(pass1, "-pass") == "1" and _after(pass1, "-f") == "null"
+    assert _after(pass2, "-pass") == "2"
+    assert pass2[-1] == str((outputs / JOB / "720p_h264.mp4").resolve())
+    assert [p.name for p in data_dir.iterdir() if p.name.startswith("passlog_")] == []
+
+
+def test_worker_hevc_gop_goes_into_x265_params(ladder_worker):
+    """x265 ignores -sc_threshold: the GOP is added to the existing -x265-params."""
+    base, fake, _, _ = ladder_worker
+    r = _encode(base, codec="hevc", bitrate=1000, gop=50)
+    assert r.status_code == 200
+    params = _after(fake.commands[1], "-x265-params")
+    assert params.startswith("pass=2:bitrate=1000")
+    assert params.endswith(":keyint=50:min-keyint=50:scenecut=0")
+    assert "-g" not in fake.commands[1]
+
+
+def test_worker_vp9_in_mp4_gets_aac(ladder_worker):
+    """container=mp4 puts VP9 in MP4 with AAC (every ladder rung is MP4 + AAC)."""
+    base, fake, _, _ = ladder_worker
+    r = _encode(base, codec="vp9", container="mp4", gop=48)
+    assert r.status_code == 200
+    cmd = fake.commands[0]
+    assert _after(cmd, "-c:v") == "libvpx-vp9" and _after(cmd, "-c:a") == "aac"
+    assert cmd[-1].endswith("out.mp4") and _after(cmd, "-keyint_min") == "48"
+
+
+@pytest.mark.parametrize("codec,expected", [
+    ("h264", ["-g", "60", "-keyint_min", "60", "-sc_threshold", "0"]),
+    ("vp9", ["-g", "60", "-keyint_min", "60"]),
+    ("av1_aom", ["-g", "60", "-keyint_min", "60"]),
+    ("av1_svt", ["-g", "60", "-keyint_min", "60"]),
+    ("hevc", ["-x265-params", "keyint=60:min-keyint=60:scenecut=0"]),
+])
+def test_gop_args_per_codec(codec, expected):
+    """Fixed-GOP options per encoder; no GOP means the args are unchanged."""
+    assert ffmpeg_worker._gop_args(codec, [], 60) == expected
+    assert ffmpeg_worker._gop_args(codec, ["-crf", "23"], None) == ["-crf", "23"]
+
+
+@pytest.mark.parametrize("overrides", [
+    {"width": 1281, "height": 720},          # odd width
+    {"width": 1280},                         # height missing
+    {"width": 32, "height": 32},             # below the /video/resize bounds
+    {"gop": 0},
+    {"gop": 601},
+    {"gop": "48"},
+    {"gop": True},
+    {"container": "mkv"},
+    {"codec": "vp8", "container": "mp4", "output_file": "out.mp4"},
+    {"output_dir": "../outputs"},
+    {"output_dir": "ladder_xyz"},
+    {"output_dir": JOB + "/x"},
+    {"output_dir": JOB, "output_file": "../out.mp4"},
+])
+def test_worker_rejects_bad_ladder_options(ladder_worker, overrides):
+    """Invalid ladder options: 400 before any ffmpeg run and no folder created."""
+    base, fake, _, outputs = ladder_worker
+    r = _encode(base, **overrides)
+    assert r.status_code == 400
+    assert fake.commands == []
+    assert list(outputs.iterdir()) == []
+
+
+# ============================================================
+# services/ladder.py
+# ============================================================
+
+class FakeClient:
+    """encode_video() stand-in: writes a file of `kbps * 125 * duration` bytes."""
+
+    def __init__(self, outputs, fail=()):
+        self.outputs = outputs
+        self.fail = fail
+        self.calls = []
+
+    def encode_video(self, video, codec, start, duration, bitrate=None, width=None,
+                     height=None, gop=None, container=None, output_dir=None,
+                     output_name=None):
+        self.calls.append(dict(codec=codec, bitrate=bitrate, width=width, height=height,
+                               gop=gop, container=container, output_dir=output_dir,
+                               output_name=output_name))
+        if height in self.fail:
+            raise RuntimeError("worker failed with /internal/path")
+        path = self.outputs / output_dir / output_name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * (bitrate * 125 * duration))
+        return path
+
+
+def test_ladder_definition():
+    """Four 16:9 even rungs, highest first, each about 1.8-2x the next one."""
+    assert [r.name for r in ladder.LADDER] == ["1080p", "720p", "480p", "360p"]
+    for rung in ladder.LADDER:
+        assert rung.width % 2 == 0 and rung.height % 2 == 0
+        assert abs(rung.width / rung.height - 16 / 9) < 0.01
+    kbps = [r.h264_kbps for r in ladder.LADDER]
+    assert all(1.6 <= hi / lo <= 2.2 for hi, lo in zip(kbps, kbps[1:]))
+    assert "vp8" not in ladder.LADDER_CODECS
+
+
+def test_run_ladder_all_rungs_progress_and_manifest(tmp_path):
+    """1080p source: 4 rungs done, same GOP/MP4 everywhere, progress per rung, manifest saved."""
+    client = FakeClient(tmp_path)
+    progress = []
+    result = ladder.run_ladder(client, "bbb.mov", "h264", 0, 2, source_height=1080,
+                               fps=24.0, outputs_dir=tmp_path, job_id=JOB,
+                               on_progress=lambda *a: progress.append(a))
+    assert [c["bitrate"] for c in client.calls] == [4500, 2500, 1200, 700]
+    assert {(c["gop"], c["container"], c["output_dir"]) for c in client.calls} \
+        == {(48, "mp4", JOB)}
+    assert [(done, total) for done, total, _ in progress] == [(1, 4), (2, 4), (3, 4), (4, 4)]
+    assert [r["status"] for r in result["rungs"]] == ["done"] * 4
+    assert result["rungs"][1]["path"] == f"{JOB}/720p_h264.mp4"
+    # file written at exactly the target rate -> total_kbps equals the target
+    assert [r["total_kbps"] for r in result["rungs"]] == [4500.0, 2500.0, 1200.0, 700.0]
+    manifest = json.loads((tmp_path / JOB / "manifest.json").read_text())
+    assert manifest == result
+
+
+def test_run_ladder_never_upscales(tmp_path):
+    """720p source: the 1080p rung is skipped, not encoded."""
+    client = FakeClient(tmp_path)
+    result = ladder.run_ladder(client, "bbb.mov", "h264", 0, 2, source_height=720,
+                               fps=25.0, outputs_dir=tmp_path, job_id=JOB)
+    assert [r["status"] for r in result["rungs"]] == ["skipped", "done", "done", "done"]
+    assert [c["height"] for c in client.calls] == [720, 480, 360]
+
+
+def test_run_ladder_codec_factor_and_failed_rung(tmp_path):
+    """HEVC bitrates = H.264 x 0.75; a failing rung is reported, the others still run."""
+    client = FakeClient(tmp_path, fail=(480,))
+    result = ladder.run_ladder(client, "bbb.mov", "hevc", 0, 1, source_height=1080,
+                               fps=30.0, outputs_dir=tmp_path, job_id=JOB)
+    assert [r["target_video_kbps"] for r in result["rungs"]] == [3375, 1875, 900, 525]
+    assert [r["status"] for r in result["rungs"]] == ["done", "done", "failed", "done"]
+    assert result["gop_frames"] == 60
+    assert "internal" not in json.dumps(result)
+
+
+def test_run_ladder_rejects_vp8_and_unknown_fps(tmp_path):
+    with pytest.raises(ValueError):
+        ladder.run_ladder(FakeClient(tmp_path), "a.mov", "vp8", 0, 1, 1080, 24.0, tmp_path)
+    with pytest.raises(ValueError):
+        ladder.run_ladder(FakeClient(tmp_path), "a.mov", "h264", 0, 1, 1080, None, tmp_path)
+
+
+@pytest.mark.parametrize("fps,frames", [(24, 48), (23.976, 48), (25, 50), (29.97, 60),
+                                        (60, 120), (1000, 600)])
+def test_gop_frames(fps, frames):
+    assert ladder.gop_frames(fps) == frames
+
+
+# ============================================================
+# API: POST /video/ladder
+# ============================================================
+
+def _probe(width=1920, height=1080, rate="24/1"):
+    return {"format": {"format_name": "mov"},
+            "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264",
+                         "width": width, "height": height, "avg_frame_rate": rate}]}
+
+
+@pytest.fixture
+def ladder_api(tmp_path, monkeypatch):
+    """Mocked FFmpeg client whose encode_video writes into a tmp outputs dir."""
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir()
+    (videos_dir / "bbb.mov").write_bytes(b"not really a video")
+    monkeypatch.setenv("VIDEOS_DIR", str(videos_dir))
+    outputs = tmp_path / "outputs"
+    fake = FakeClient(outputs)
+    with patch(VIDEO_CLIENT_PATCH) as get_client:
+        client = MagicMock()
+        client.outputs_dir = outputs
+        client.get_codecs.return_value = ALL_CODECS
+        client.probe_video.return_value = _probe()
+        client.encode_video.side_effect = fake.encode_video
+        get_client.return_value = client
+        yield client, outputs
+
+
+def test_api_ladder_happy_path(ladder_api):
+    client, outputs = ladder_api
+    r = api.post("/video/ladder", params={"video": "bbb.mov", "duration": 2})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["codec"] == "h264" and body["gop_frames"] == 48 and body["audio"] == "aac 128k"
+    assert [(x["name"], x["status"]) for x in body["rungs"]] == \
+        [("1080p", "done"), ("720p", "done"), ("480p", "done"), ("360p", "done")]
+    job = body["job_id"]
+    assert job.startswith("ladder_")
+    for rung in body["rungs"]:
+        assert rung["path"].startswith(job + "/") and (outputs / rung["path"]).is_file()
+    assert (outputs / job / "manifest.json").is_file()
+
+
+def test_api_ladder_720p_source_skips_1080p(ladder_api):
+    client, _ = ladder_api
+    client.probe_video.return_value = _probe(1280, 720, "25/1")
+    r = api.post("/video/ladder", params={"video": "bbb.mov", "codec": "vp9"})
+    assert r.status_code == 200
+    assert [x["status"] for x in r.json()["rungs"]] == ["skipped", "done", "done", "done"]
+
+
+def test_api_ladder_rejects_vp8_with_clear_message(ladder_api):
+    client, _ = ladder_api
+    r = api.post("/video/ladder", params={"video": "bbb.mov", "codec": "vp8"})
+    assert r.status_code == 422
+    assert "vp8 is not supported for the ladder" in r.json()["detail"]
+    client.encode_video.assert_not_called()
+
+
+@pytest.mark.parametrize("params", [
+    {"video": "bbb.mov", "duration": 0},
+    {"video": "bbb.mov", "duration": 31},
+    {"video": "bbb.mov", "codec": "mpeg2"},
+    {"video": "bbb.mov", "start": -1},
+])
+def test_api_ladder_validation(ladder_api, params):
+    r = api.post("/video/ladder", params=params)
+    assert r.status_code == 422
+
+
+def test_api_ladder_missing_and_bad_video(ladder_api):
+    assert api.post("/video/ladder", params={"video": "nope.mov"}).status_code == 404
+    assert api.post("/video/ladder", params={"video": "../bbb.mov"}).status_code == 400
+
+
+def test_api_ladder_codec_unavailable(ladder_api):
+    client, _ = ladder_api
+    client.get_codecs.return_value = {"codecs": {"h264": False}, "filters": {}}
+    r = api.post("/video/ladder", params={"video": "bbb.mov"})
+    assert r.status_code == 400
+
+
+def test_api_ladder_source_too_small(ladder_api):
+    client, _ = ladder_api
+    client.probe_video.return_value = _probe(320, 180)
+    r = api.post("/video/ladder", params={"video": "bbb.mov"})
+    assert r.status_code == 400
+
+
+def test_api_ladder_probe_failure_is_generic(ladder_api):
+    client, _ = ladder_api
+    client.probe_video.side_effect = RuntimeError("ffprobe /videos/secret stderr")
+    r = api.post("/video/ladder", params={"video": "bbb.mov"})
+    assert r.status_code == 502 and r.json() == {"detail": "Video probe failed"}
+
+
+def test_api_ladder_all_rungs_fail_is_generic(ladder_api):
+    client, _ = ladder_api
+    client.encode_video.side_effect = RuntimeError("FFmpeg /video/encode failed: /data/x")
+    r = api.post("/video/ladder", params={"video": "bbb.mov"})
+    assert r.status_code == 502 and r.json() == {"detail": "Encoding ladder failed"}
+
+
+# ============================================================
+# Real ffmpeg (ffmpeg image only): the effect, not just the command
+# ============================================================
+
+def _ffprobe_json(path, *args):
+    out = subprocess.run(["ffprobe", "-v", "error", *args, "-of", "json", str(path)],
+                         capture_output=True, text=True, check=True, timeout=60)
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+                    reason="ffmpeg is only installed in the ffmpeg image")
+@pytest.mark.parametrize("codec", ["h264", "hevc", "vp9", "av1_svt"])
+def test_ladder_rungs_real_ffmpeg(tmp_path, monkeypatch, codec):
+    """4 s 640x360 testsrc at 25 fps -> two rungs: sizes, falling bitrate, aligned keyframes."""
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    monkeypatch.setattr(ffmpeg_worker, "OUTPUTS_DIR", str(outputs))
+    # other tests leave a fake codec cache behind: detect the real encoders
+    monkeypatch.setattr(ffmpeg_worker, "_codecs_cache", None)
+    server, base, videos_dir, _ = _start_worker(tmp_path, monkeypatch)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error",
+             "-f", "lavfi", "-i", "testsrc2=duration=4:size=640x360:rate=25",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-shortest", str(videos_dir / "src.mp4")],
+            check=True, timeout=60)
+        sizes = {}
+        for name, (w, h, kbps) in {"hi": (640, 360, 800), "lo": (320, 180, 200)}.items():
+            r = _encode(base, input_video="src.mp4", codec=codec, bitrate=kbps,
+                        width=w, height=h, gop=50, container="mp4", output_dir=JOB,
+                        output_file=f"{name}.mp4", duration=4)
+            assert r.status_code == 200, r.text
+            path = outputs / JOB / f"{name}.mp4"
+            streams = {s["codec_type"]: s for s in _ffprobe_json(
+                path, "-show_entries", "stream=codec_type,width,height,codec_name")["streams"]}
+            assert (streams["video"]["width"], streams["video"]["height"]) == (w, h)
+            assert streams["audio"]["codec_name"] == "aac"
+            # key packets (MP4 sync samples), what a segmenter cuts at;
+            # -skip_frame nokey is ignored by the VP9/AV1 decoders
+            keyframes = [round(float(p["pts_time"]), 2) for p in _ffprobe_json(
+                path, "-select_streams", "v:0",
+                "-show_entries", "packet=pts_time,flags")["packets"]
+                if "K" in p["flags"]]
+            assert keyframes == [0.0, 2.0], keyframes   # every 2 s, same in both rungs
+            sizes[name] = path.stat().st_size
+        assert sizes["hi"] > sizes["lo"]
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -15,10 +15,13 @@ services:
       - FFMPEG_SERVICE_URL=http://ffmpeg:8080
       - SHARED_DATA_DIR=/data
       - VIDEOS_DIR=/videos
+      - OUTPUTS_DIR=/outputs
     volumes:
       - shared_data:/data
       # S2: source videos (Big Buck Bunny), read-only; outputs go to /data
       - ./videos:/videos:ro
+      # P2 Ex 4: ladder renditions kept for Ex 5 (git-ignored host folder)
+      - ./outputs:/outputs
     networks:
       - practice1-network
     depends_on:
@@ -53,10 +56,13 @@ services:
       # Same shared-volume setting as the api service; read by ffmpeg_worker.py (Ex 9, #16)
       - SHARED_DATA_DIR=/data
       - VIDEOS_DIR=/videos
+      - OUTPUTS_DIR=/outputs
     volumes:
       - shared_data:/data
       # S2: source videos, read-only (same mount as the api service)
       - ./videos:/videos:ro
+      # P2 Ex 4: ladder renditions (same mount as the api service)
+      - ./outputs:/outputs
     networks:
       - practice1-network
     # Worker /health check via Python urllib (no curl in the image) (Ex 9, #11)

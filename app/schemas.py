@@ -285,6 +285,8 @@ class AudioTracksResponse(BaseModel):
 
 class CodecAvailability(BaseModel):
     """Availability of a single target codec or filter."""
+    # P2 Ex 4: default False keeps older worker answers (without h264) valid
+    h264: bool = Field(False, description="libx264 (H.264) encoder available")
     vp8: bool = Field(..., description="libvpx (VP8) encoder available")
     vp9: bool = Field(..., description="libvpx-vp9 (VP9) encoder available")
     hevc: bool = Field(..., description="libx265 (HEVC/H.265) encoder available")
@@ -333,3 +335,29 @@ class EncodeComparisonResponse(BaseModel):
     target_bitrate_kbps: int = Field(..., description="Target bitrate in kbps")
     results: List[EncodeComparisonResult] = Field(..., description="Per-codec results")
     note: str = Field(..., description="Note about metrics (VMAF unavailable, using PSNR/SSIM)")
+
+class LadderRungResult(BaseModel):
+    """One rung of an encoding ladder (P2 Ex 4)."""
+    name: str = Field(..., description="Rung name, e.g. 720p")
+    width: int = Field(..., description="Frame width in pixels")
+    height: int = Field(..., description="Frame height in pixels")
+    target_video_kbps: int = Field(..., description="Target video bitrate (2-pass)")
+    status: str = Field(..., description="done, skipped (taller than the source) or failed")
+    path: Optional[str] = Field(None, description="File path relative to ./outputs")
+    size_bytes: Optional[int] = Field(None, description="Output file size")
+    total_kbps: Optional[float] = Field(None, description="File size x 8 / duration (video + audio)")
+    encode_time_s: Optional[float] = Field(None, description="Wall-clock encode time (2 passes)")
+
+
+class LadderResponse(BaseModel):
+    """Response for POST /video/ladder (P2 Ex 4); also saved as manifest.json."""
+    job_id: str = Field(..., description="Folder of the renditions inside ./outputs")
+    source_video: str = Field(..., description="Source video file name")
+    codec: str = Field(..., description="Video codec of every rung")
+    start: int = Field(..., description="Segment start in seconds")
+    duration: int = Field(..., description="Segment length in seconds")
+    source_height: Optional[int] = Field(None, description="Source height (no upscaling above it)")
+    gop_frames: int = Field(..., description="Fixed keyframe interval in frames")
+    gop_seconds: int = Field(..., description="Fixed keyframe interval in seconds")
+    audio: str = Field(..., description="Audio of every rung")
+    rungs: List[LadderRungResult] = Field(..., description="Rungs, highest first")

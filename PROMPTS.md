@@ -122,16 +122,75 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 - Note: AV1 encoding is slow on CPU; 2-pass CBR takes ~60-70s for 20s clip with libsvtav1
 
 ---
-## Exercise 4
+## Exercise 4 (P2 Ex 4: Encoding ladder)
+
+Agent: **Claude Code** (Opus 5.5). OpenCode crashed at the start of this exercise and left
+only an empty log (see `docs/agent_incidents.md`).
 
 **Prompt(s):**
+> We are continuing a project my teammate built with OpenCode. Exercises 1-3 are done. OpenCode crashed at Exercise 4, so I am taking over with you (Claude Code).
+>
+> Before writing any code:
+> 1. Read AI_CONTEXT.md, PROMPTS.md, docs/agent_incidents.md, README and any project rules or commands (.opencode/, .claude/, etc.).
+> 2. Map the architecture: where the FFmpeg/codec logic lives (worker, client, router, Exercise 2 codec converter), how jobs are run (sync, background tasks, job IDs?), how Exercise 3 computes VMAF, and how tests are organised and run.
+> 3. Check whether the /new-exercise command exists for Claude Code (.claude/commands/). If it only exists for OpenCode, propose porting it to .claude/commands/new-exercise.md, keeping the same steps.
+> 4. Run the existing test suite and report the result, so we have a baseline.
+>
+> Then give me a short plan for Exercise 4 (below) and wait for my approval. Do not modify files yet.
+>
+> Exercise 4 statement (from the lab): "Create an endpoint that generates an encoding ladder (e.g. 1080p, 720p, 480p, 360p) with bitrates you choose. Reuse your previous methods (inheritance, composition…), don't repeat code. Justify your ladder: why those resolutions and bitrates? Deliver: endpoint + your ladder with its justification."
+
+Answers to the agent's questions (codec / job model / who writes the justification):
+> Codec param, add h264 (Recommended)
+
+> Option 1 (sync, plain def + @image_job threadpool, same pattern as /encode-compare, default 10 s), with one change: do NOT delete the renditions. Keep them in a per-job output folder that is git-ignored, and return each rung's path in the JSON summary along with the stats. Exercise 5 will package these files as HLS/DASH, so the ladder must leave them on disk. Delete only temporary files (2-pass logs, intermediates). Design it so the encoding loop could later be moved into a background job with progress reporting without rewriting it (Exercise 6 asks for a GUI that shows progress), but don't build the job store now.
+
+> AI drafts, you review
+
+Plan corrections:
+> Good plan. Before starting, apply these changes:1. Source: I have put BBB 1080p in videos/ (<exact filename>) and Docker Desktop is running. Run the baseline first and report it before any edit. Use the 1080p source for the live run so all 4 rungs are produced.2. Exercise 5 readiness: the renditions will be packaged as HLS/DASH, so their keyframes must be aligned across rungs. Add a fixed GOP based on the source fps (keyframe every 2 s: -g, -keyint_min, -sc_threshold 0 for x264, and the equivalent options for the other codecs), and check it with ffprobe in the live run. Audio: AAC 128k in every rung.3. Codec bitrate factors: the Ex 3 numbers are not measured, so do not justify the factors with "the Ex 3 idea". Present them as assumptions with cited sources, clearly labelled as such in the doc.4. Agent logs: keep the existing convention of the ex01-ex03 files. This session's log will be docs/agent_logs/ex04_ladder_claudecode_log.md, and I will export it with /export myself. Do not write or fake it. Move the empty, wrongly nested OpenCode file to docs/agent_logs/ex04_ladder_opencode_crash_log.md and record the crash in docs/agent_incidents.md (the empty log is part of the evidence). Show me the exact folder layout before moving anything.5. Scope: do not touch the Ex 3 VMAF problem or the other pre-existing issues in this task. List them in docs/agent_incidents.md as "found, not fixed" so we can handle them in separate commits.6. The ladder justification in docs/exercise4_ladder.md is a DRAFT for us to review. Quote sources only for what they actually say.
+
+> Done. Docker Desktop is running and the file is Lab4\VideCodingLabs_4\videos\big_buck_bunny_1080p_h264.mov. Check that videos/ is git-ignored, then run the baseline and report it. The agent_logs move you proposed is OK.
+
+> Remove Lab3 containers (Recommended)
+
+> Approved with these corrections:1. Live run: use videos/big_buck_bunny_1080p_h264.mov (not the 720p file). With a 1080p source no rung should be skipped. Remove the "1080p is skipped" reasoning from line 77 and from the justification. Keep the no-upscale rule and its test.2. Baseline: if you have not run it yet, run it as the very first step and report the results (passed/failed/coverage) before any edit.3. VP8: the ladder does not accept vp8 (422 with a clear message). Every ladder rung is MP4 with AAC 128k. Mention this choice in docs/exercise4_ladder.md.Everything else as planned.
 
 **Agent log:**
-- 
+- [Full Claude Code conversation for exercise 4](docs/agent_logs/ex04_ladder_claudecode_log.md) (exported by us with `/export`)
+- [OpenCode crash log (empty, kept as evidence)](docs/agent_logs/ex04_ladder_opencode_crash_log.md)
 
 **Verification:**
+- Baseline before any edit: 717 passed, 8 skipped, 0 failed, coverage 90 %.
+- After: `docker compose run --rm api pytest --cov=app --cov=services`: **762 passed, 12 skipped, 0 failed, coverage 90 %**
+  (`services/ladder.py` 100 %). The skipped tests need ffmpeg; `tests/test_video_worker.py` +
+  `tests/test_ladder.py` run in the ffmpeg image: **270 passed, 0 skipped**.
+- Effect test (real ffmpeg, h264/hevc/vp9/av1_svt): each rung has the requested size, AAC audio,
+  keyframes at exactly 0 s and 2 s in both rungs, higher rung > lower rung.
+- Live run on BBB 1080p (10 s from 0:60), `curl.exe -X POST "http://127.0.0.1:8000/video/ladder?video=big_buck_bunny_1080p_h264.mov&start=60&duration=10"`:
+  HTTP 200 in 17.8 s, 4 rungs done; video 4441 / 2420 / 1171 / 692 kbps for targets
+  4500 / 2500 / 1200 / 700; keyframes at 0/2/4/6/8 s in every rung; PSNR 49.5 / 46.1 / 43.1 / 40.7 dB.
+  Evidence: `docs/evidence_ex04/`, `docs/screenshots/ex04_ladder_crops.png`, `docs/exercise4_ladder.md`.
 
 **Manual fixes:**
+- None in the code yet. Ladder justification and the VP9/AV1 bitrate factors are a DRAFT to be reviewed by us (`_TODO (human)_` markers in `docs/exercise4_ladder.md`).
+
+**Files changed:**
+- `ffmpeg_worker.py`: `h264` codec; `/video/encode` options `width`/`height`, `gop`, `container`, `output_dir`;
+  `_even_size()` (shared with `/video/resize`), `_gop_args()`, `safe_output_path()`; 2-pass pass 1 now uses `-f null`
+  and pass logs are removed by prefix (both pre-existing bugs, fixed because the ladder uses this path)
+- `services/ffmpeg_client.py`: `encode_video()` new optional args, `outputs_dir`, longer 2-pass HTTP timeout
+- `services/ladder.py` (new): ladder definition, codec factors, `run_ladder()` with `on_progress`
+- `app/routers/video.py`: `POST /video/ladder`, `h264` in `EncodeCodec`, `PRESET_SIZES` from `RUNG_SIZES`
+- `app/schemas.py`: `h264` in `CodecAvailability` (default false), `LadderRungResult`, `LadderResponse`
+- `docker-compose.yml`: `./outputs:/outputs` + `OUTPUTS_DIR` in both services
+- `.gitignore`, `.dockerignore`: `outputs/`
+- `tests/test_ladder.py` (new, 49 tests), `tests/test_endpoints.py` (codec fixtures include `h264`)
+- `AI_CONTEXT.md`: `/outputs` mount, ladder and new encode options, how to run real-ffmpeg tests
+- `.claude/commands/new-exercise.md`, `.claude/commands/handin-check.md` (new, ported from `.opencode/command/`)
+- `docs/exercise4_ladder.md`, `docs/evidence_ex04/*`, `docs/screenshots/ex04_ladder_*.png` (new)
+- `docs/agent_incidents.md`, `PROMPTS.md`
+- `docs/agent_logs/docs/agent_logs/ex04_ladder_opencode_log.md` → `docs/agent_logs/ex04_ladder_opencode_crash_log.md` (moved)
 
 ---
 

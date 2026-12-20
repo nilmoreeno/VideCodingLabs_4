@@ -1,0 +1,22 @@
+# P2 Ex 4 live run, 2026-12-20. ffprobe of each rung in outputs/ladder_9cce3e4465924640971d87bbcbf671a9
+# (run in the ffmpeg container). keyframes = packets with the K flag (MP4 sync samples).
+== 1080p
+codec_name=h264|codec_type=video|width=1920|height=1080|bit_rate=4440519
+codec_name=aac|codec_type=audio|sample_rate=48000|channels=6|bit_rate=128236
+duration=10.000000
+keyframes: 0.000000 2.000000 4.000000 6.000000 8.000000 
+== 720p
+codec_name=h264|codec_type=video|width=1280|height=720|bit_rate=2420484
+codec_name=aac|codec_type=audio|sample_rate=48000|channels=6|bit_rate=128236
+duration=10.000000
+keyframes: 0.000000 2.000000 4.000000 6.000000 8.000000 
+== 480p
+codec_name=h264|codec_type=video|width=854|height=480|bit_rate=1170538
+codec_name=aac|codec_type=audio|sample_rate=48000|channels=6|bit_rate=128236
+duration=10.000000
+keyframes: 0.000000 2.000000 4.000000 6.000000 8.000000 
+== 360p
+codec_name=h264|codec_type=video|width=640|height=360|bit_rate=692399
+codec_name=aac|codec_type=audio|sample_rate=48000|channels=6|bit_rate=128236
+duration=10.000000
+keyframes: 0.000000 2.000000 4.000000 6.000000 8.000000 

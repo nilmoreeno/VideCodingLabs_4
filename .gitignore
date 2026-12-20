@@ -237,3 +237,6 @@ __marimo__/
 *.ts
 *.y4m
 videos/
+
+# P2 Ex 4: ladder renditions kept for Ex 5 (HLS/DASH), never committed
+outputs/

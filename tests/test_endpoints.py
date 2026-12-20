@@ -646,6 +646,7 @@ def test_video_list_missing_dir(monkeypatch, tmp_path):
 
 CODECS_RESPONSE = {
     "codecs": {
+        "h264": True,
         "vp8": True,
         "vp9": True,
         "hevc": True,
@@ -660,6 +661,7 @@ CODECS_RESPONSE = {
 
 CODECS_RESPONSE_PARTIAL = {
     "codecs": {
+        "h264": False,
         "vp8": True,
         "vp9": False,
         "hevc": True,

@@ -79,6 +79,9 @@ class FFmpegClient:
         """
         self.base_url = base_url or os.environ.get("FFMPEG_SERVICE_URL")
         self.shared_data_dir = Path(shared_data_dir or os.environ.get("SHARED_DATA_DIR", "/data"))
+        # P2 Ex 4: kept renditions (./outputs on the host, mounted in both
+        # containers); read at construction so tests can override it
+        self.outputs_dir = Path(os.environ.get("OUTPUTS_DIR", "/outputs"))
 
         # Ensure shared data directory exists
         self.shared_data_dir.mkdir(parents=True, exist_ok=True)
@@ -650,18 +653,31 @@ class FFmpegClient:
             raise RuntimeError("FFmpeg /video/audio-tracks returned invalid data")
         return {"audio_track_count": audio_track_count, "audio_tracks": audio_tracks}
 
+    # Two passes of up to VIDEO_FFMPEG_TIMEOUT_S (90 s) each in the worker,
+    # so a 2-pass encode (bitrate set) needs a longer wait than 120 s
+    ENCODE_2PASS_HTTP_TIMEOUT_S = 2 * 90 + 30
+
     def encode_video(self, video: str, codec: str,
-                     start: int = 0, duration: int = 10, bitrate: int = None) -> Path:
-        """Encode a segment of a source video with a target codec (P2 Ex 2-3).
+                     start: int = 0, duration: int = 10, bitrate: int = None,
+                     width: Optional[int] = None, height: Optional[int] = None,
+                     gop: Optional[int] = None, container: Optional[str] = None,
+                     output_dir: Optional[str] = None,
+                     output_name: Optional[str] = None) -> Path:
+        """Encode a segment of a source video with a target codec (P2 Ex 2-4).
 
         Calls the worker's fixed /video/encode operation. The codec must be
-        one of: vp8, vp9, hevc, av1_aom, av1_svt. The output container is
-        fixed per codec: .webm for VP8/VP9, .mp4 for HEVC/AV1.
-        Optional bitrate (kbps) enables 2-pass CBR encoding for fair comparison.
+        one of: h264, vp8, vp9, hevc, av1_aom, av1_svt. The output container is
+        fixed per codec: .webm for VP8/VP9, .mp4 for H.264/HEVC/AV1.
+        Optional bitrate (kbps) enables 2-pass encoding for fair comparison.
 
-        The output file is written to the shared data dir under a uuid name;
-        the caller must delete the returned file when done. On failure no
-        file is left.
+        P2 Ex 4 (encoding ladder) options: width/height (scale), gop (fixed
+        keyframe interval in frames), container="mp4" (VP9 in MP4 + AAC),
+        and output_dir ("ladder_<hex>") + output_name: the file is then kept
+        in outputs_dir/output_dir/output_name instead of a uuid name in the
+        shared data dir.
+
+        Without output_dir the caller must delete the returned file when
+        done. On failure no file is left in either case.
 
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
@@ -671,23 +687,30 @@ class FFmpegClient:
 
         # Map codec to output suffix
         codec_suffix = {
-            "vp8": ".webm", "vp9": ".webm",
+            "h264": ".mp4", "vp8": ".webm", "vp9": ".webm",
             "hevc": ".mp4", "av1_aom": ".mp4", "av1_svt": ".mp4",
         }
-        suffix = codec_suffix.get(codec, ".mp4")
-        output_filename = f"video_encode_{codec}_{uuid.uuid4().hex}{suffix}"
-        output_path = self.shared_data_dir / output_filename
+        suffix = ".mp4" if container == "mp4" else codec_suffix.get(codec, ".mp4")
+        if output_dir is not None:
+            output_filename = output_name
+            output_path = self.outputs_dir / output_dir / output_name
+        else:
+            output_filename = f"video_encode_{codec}_{uuid.uuid4().hex}{suffix}"
+            output_path = self.shared_data_dir / output_filename
 
         payload = {"input_video": video, "output_file": output_filename,
                    "codec": codec, "start": start, "duration": duration}
-        if bitrate is not None:
-            payload["bitrate"] = bitrate
+        optional = {"bitrate": bitrate, "width": width, "height": height, "gop": gop,
+                    "container": container, "output_dir": output_dir}
+        payload.update({k: v for k, v in optional.items() if v is not None})
+        timeout = (self.ENCODE_2PASS_HTTP_TIMEOUT_S if bitrate is not None
+                   else self.VIDEO_HTTP_TIMEOUT_S)
 
         try:
             response = requests.post(
                 f"{self.base_url}/video/encode",
                 json=payload,
-                timeout=self.VIDEO_HTTP_TIMEOUT_S,
+                timeout=timeout,
             )
             try:
                 result = response.json()
@@ -700,10 +723,10 @@ class FFmpegClient:
                 raise RuntimeError("FFmpeg /video/encode produced no output")
             return output_path
         except requests.RequestException as e:
-            self._cleanup(output_filename)
+            output_path.unlink(missing_ok=True)
             raise RuntimeError(f"FFmpeg worker /video/encode unreachable: {e}") from e
         except Exception:
-            self._cleanup(output_filename)
+            output_path.unlink(missing_ok=True)
             raise
 
     # The worker only offers fixed operations (Ex 10, A): the client sends

@@ -14,7 +14,7 @@ does **today**. Where something is a rule for new work, it says so.
   `GET /version`, `GET /video/list`, `POST /video/resolution`, `POST /video/chroma`,
   `POST /video/chroma/compare`, `GET /video/info`, `POST /video/bbb-container`,
   `GET /video/tracks`, `POST /video/motion-vectors`, `POST /video/yuv-histogram`,
-  `GET /video/gop`, `POST /video/gop-compare`, `GET /video/audio-tracks`
+  `GET /video/gop`, `POST /video/gop-compare`, `GET /video/audio-tracks`, `POST /video/ladder` (P2 Ex 4)
   (all video routes are in `app/routers/video.py`).
 - Layout: `app/` (main, `routers/`, `schemas.py`, `limits.py`, `errors.py`),
   `services/` (S1 code + `ffmpeg_client.py`), `ffmpeg_worker.py`, `tests/`.
@@ -30,6 +30,8 @@ Two containers on the `practice1-network` bridge network (`docker-compose.yml`):
   runs `ffmpeg_worker.py`, a `ThreadingHTTPServer` on port 8080, exposed only
   inside the network.
 - Both mount the named volume `shared_data` at `/data`.
+- Both bind-mount `./outputs` (git-ignored, read-write) at `/outputs` (env `OUTPUTS_DIR`): files that
+  must outlive a request (P2 Ex 4 ladder renditions, used by Ex 5) go there, never in `/data`.
 
 Request flow: client uploads to the API → the router validates and decodes the
 upload → `services/ffmpeg_client.py` writes an input file with a uuid name into
@@ -165,6 +167,16 @@ so either can delete the other's files in `/data`). Limits: api 1.5 GB / 2 CPU /
   `audio_track_count` and `audio_tracks` (index, codec, sample rate, channels, layout,
   bitrate). `GET /video/audio-tracks`.
 - Probe-only operations use ffprobe timeout 15 s and client HTTP timeout 30 s.
+- Worker `/video/encode` (P2 Ex 2-4) also takes `h264` and, for the ladder, optional `width`/`height`
+  (even, `_even_size()` shared with `/video/resize`), `gop` 1..600 (fixed GOP, no scene-cut keyframes,
+  `_gop_args()`), `container: "mp4"` (VP9 in MP4 + AAC; never VP8) and `output_dir`
+  (`ladder_<32 hex>` only, `safe_output_path()` into `OUTPUTS_DIR`). 2-pass logs are always deleted.
+- `POST /video/ladder` (P2 Ex 4): `services/ladder.py: run_ladder()` calls `encode_video()` per rung
+  (1080p/720p/480p/360p, H.264 4500/2500/1200/700 kbps x codec factor, GOP = 2 s x fps from `probe_video`),
+  skips rungs taller than the source, writes `outputs/<job_id>/manifest.json`, and reports each rung
+  through `on_progress` (for a future background job). Ladder and justification: `docs/exercise4_ladder.md`.
+- Real-ffmpeg tests (skipped in the API image) run in a throwaway ffmpeg container with the API image's
+  site-packages mounted read-only on `PYTHONPATH` (the ffmpeg image has no pytest).
 
 ## 6. Testing
 

@@ -144,3 +144,76 @@ feat(p2-ex3): Codec Wars - VP8, VP9, HEVC, AV1 comparison at same bitrate
 - "When is AV1 worth it?" left as human-only placeholder
 - Tests: 519 passed, 3 skipped (Windows symlink tests)
 ```
+---
+
+## Exercise 4 (P2 Ex 4): Encoding ladder - OpenCode crash, taken over by Claude Code
+
+**Date:** 2026-12-20
+**Agent:** OpenCode (crashed), then Claude Code (Opus 5.5)
+**Commit:** (pending)
+
+### OpenCode crash
+- OpenCode crashed at the start of Exercise 4. The only thing it left was an **empty (0 byte)**
+  log at a wrongly nested path, `docs/agent_logs/docs/agent_logs/ex04_ladder_opencode_log.md`
+  (the path was doubled). No code had been changed.
+- The empty file is kept as evidence and moved with `git mv` to
+  `docs/agent_logs/ex04_ladder_opencode_crash_log.md`; the empty nested folders were removed.
+
+### Iterations needed (Claude Code)
+1. Read the context, mapped the architecture, proposed a plan; plan corrected by the user 3 times
+   (1080p source, fixed 2 s GOP for HLS/DASH, AAC everywhere, vp8 refused, factors as assumptions,
+   log names, scope) before approval.
+2. Baseline blocked twice by the environment: Docker Desktop not running / no `videos/` folder,
+   then a container-name clash with the stopped Lab 3 containers (`practice1-*`; removed with
+   `docker compose down` in Lab 3 after the user's OK). Baseline: 717 passed, 8 skipped, 90 %.
+3. Implementation, then 2 expected test fixture updates (`/video/codecs` now reports `h264`).
+4. Real-ffmpeg effect test failed for vp9/av1_svt: `ffprobe -skip_frame nokey` is ignored by
+   those decoders, so every frame was listed. Switched to the MP4 key-packet flags.
+5. First evidence crop was an out-of-focus area that showed no difference between rungs;
+   re-cropped on the tree foliage after looking at the full frame.
+6. The real-ffmpeg ladder test passed alone but failed when run after `tests/test_video_worker.py`:
+   the worker's module-level `_codecs_cache` kept fake data (same trap as the Ex 2 incident).
+   Fixed by resetting the cache in the test.
+7. Source check: only the Apple HLS Authoring Spec could be read (Netflix blog: HTTP 403; FFmpeg
+   wiki: bot protection). The HEVC factor planned at 0.65 did not match Apple's own HEVC/H.264
+   ratio (~0.75) and was changed; VP9/AV1 factors are left as unsourced assumptions with
+   `_TODO (human)_` markers.
+
+### Bugs introduced by the agent
+- Test-isolation bug in `test_ladder_rungs_real_ffmpeg` (iteration 6), caught before commit.
+- Keyframe check used `-skip_frame nokey` (iteration 4), caught before commit.
+
+### Wrong claims / moments the agent got lost
+- The first plan said the HEVC bitrate factor would be "0.65" with sources; after reading the only
+  available source (Apple), 0.65 was not supported and was changed to 0.75.
+- The first plan justified skipping the 1080p rung with the 720p source; the user pointed out the
+  1080p source was available, so that reasoning was removed.
+- The URLs cited in code comments for encoder options (FFmpeg wiki H.264, x265 docs) could not be
+  fetched in this session, so they are references, not verified quotes.
+
+### Found, not fixed (out of scope for Ex 4, to handle in separate commits)
+1. **Ex 3 numbers were never measured**: `docs/exercise3_codec_table.md`, `docs/exercise3_codec_chart.png`
+   and `docs/generate_chart.py` use hard-coded "estimated" sample data (see the ex03 log, "values
+   are estimated"), but the table presents them as results. VMAF is not computed at all (libvmaf missing).
+2. `POST /video/encode-compare`: `except Exception: pass` hides metric failures (PSNR/SSIM can be
+   silently null); the reference is an x264 CRF 23 re-encode at 1280x720, not the source;
+   `Path("/data")` is hard-coded.
+3. Ex 3's 2-pass pass 1 wrote to `/dev/null` without `-f null`, so ffmpeg could not choose an output
+   format. **Fixed as part of this task** because the ladder uses the same 2-pass path
+   (`-f null` added); this also changes `/video/encode?bitrate=` and `/video/encode-compare`.
+   Pass-log cleanup removed `<log>`, `<log>.log`, `<log>.mbtree`, but libvpx/x264 write
+   `<log>-0.log(.mbtree)`. **Also fixed here** (prefix cleanup), same reason.
+4. x265 2-pass writes its stats to the default `x265_2pass.log` in `/data` (no per-job name, not
+   deleted, two concurrent HEVC 2-pass jobs would clash).
+5. `_ENCODE_CODEC_DESC[av1_svt]` in the router says preset 6 / CRF 35; the worker uses 10 / 40.
+6. PROMPTS.md: the agent-log links for Exercises 1, 2 and 3 point to files that do not exist
+   (`ex01_improved_setup_…`, `ex02_codecs_…`, `ex03_transcode_…`); the Ex 2 prompt is headed
+   "Exercise 1" and "Exercise 2" appears twice.
+7. AI_CONTEXT.md's endpoint list does not mention `/video/codecs`, `/video/encode`,
+   `/video/encode-compare`; README's P2 status table is empty; every incident entry says
+   "Commit: (pending)".
+8. Ladder audio keeps the source's channel count (BBB 1080p: 5.1 at 128 kbit/s); Apple's spec requires
+   stereo AAC. Decision needed for Ex 5 (see docs/exercise4_ladder.md).
+
+### Files changed
+See the list in PROMPTS.md, Exercise 4.

@@ -53,3 +53,5 @@ htmlcov/
 .env.local
 
 videos/
+# P2 Ex 4: ladder renditions
+outputs/
