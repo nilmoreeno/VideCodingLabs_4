@@ -150,7 +150,7 @@ feat(p2-ex3): Codec Wars - VP8, VP9, HEVC, AV1 comparison at same bitrate
 
 **Date:** 2026-12-20
 **Agent:** OpenCode (crashed), then Claude Code (Opus 5.5)
-**Commit:** (pending)
+**Commit:** 03bcd94
 
 ### OpenCode crash
 - OpenCode crashed at the start of Exercise 4. The only thing it left was an **empty (0 byte)**
