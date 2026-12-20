@@ -14,10 +14,10 @@ Source videos are referenced by plain file name only and resolved inside
 /videos (mounted read-only). FFmpeg runs only in the worker.
 """
 import json
-import uuid
+import time
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -176,24 +176,56 @@ def encode_video(
 # P2 Ex 3: POST /video/encode-compare - Codec Wars comparison
 # ============================================================
 
-# Codecs to compare in Exercise 3 (VP8, VP9, HEVC, AV1-SVT)
-COMPARE_CODECS = [EncodeCodec.vp8, EncodeCodec.vp9, EncodeCodec.hevc, EncodeCodec.av1_svt]
+# Codecs compared in Exercise 3 (VP8, VP9, HEVC, AV1-SVT) plus H.264 as a
+# reference (P2 Ex 3b), with the worker's bitrate options (bitrate set).
+COMPARE_CODECS = [EncodeCodec.h264, EncodeCodec.vp8, EncodeCodec.vp9,
+                  EncodeCodec.hevc, EncodeCodec.av1_svt]
 
-# Encoder info for comparison results
+
+class _EncoderInfo(NamedTuple):
+    """How the worker encodes one codec at a target bitrate (P2 Ex 3b).
+
+    Describes _ENCODE_CODEC_OPTS_CBR / _thread_args in ffmpeg_worker.py (a
+    test checks they still match). Presets and rate control differ per
+    codec; both strongly affect encoding time and quality.
+    """
+    encoder: str
+    preset: str
+    rate_control: str
+    threads_option: str      # "{n}" = the worker's ENCODE_THREADS
+    container: str
+
+
 _ENCODER_INFO = {
-    EncodeCodec.vp8: ("libvpx", "webm"),
-    EncodeCodec.vp9: ("libvpx-vp9", "webm"),
-    EncodeCodec.hevc: ("libx265", "mp4"),
-    EncodeCodec.av1_aom: ("libaom-av1", "mp4"),
-    EncodeCodec.av1_svt: ("libsvtav1", "mp4"),
+    EncodeCodec.h264: _EncoderInfo(
+        "libx264", "-preset veryfast",
+        "2-pass ABR, VBV capped: -b:v = -maxrate = target, -bufsize 2x target",
+        "-threads {n}", "mp4"),
+    EncodeCodec.vp8: _EncoderInfo(
+        "libvpx", "-deadline good -cpu-used 2",
+        "2-pass CBR: -b:v = -minrate = -maxrate = target",
+        "-threads {n}", "webm"),
+    EncodeCodec.vp9: _EncoderInfo(
+        "libvpx-vp9", "-deadline good -cpu-used 2",
+        "2-pass VBR: -b:v = target (CBR overshot by +49 % on BBB 20 s)",
+        "-threads {n}", "webm"),
+    EncodeCodec.hevc: _EncoderInfo(
+        "libx265", "no -preset given: x265 default (medium)",
+        "2-pass ABR, VBV capped: bitrate = vbv-maxrate = target, vbv-bufsize 2x target",
+        "-x265-params pools={n}", "mp4"),
+    EncodeCodec.av1_svt: _EncoderInfo(
+        "libsvtav1", "-preset 10",
+        "1-pass VBR: -b:v = target (ffmpeg 5.1 libsvtav1 has no 2-pass; "
+        "SVT-AV1 1.4.1 refuses CBR in random-access mode)",
+        "-svtav1-params lp={n}", "mp4"),
 }
 
-# Note about missing VMAF - human-readable, included in every comparison response
-VMAF_NOTE = (
-    "libvmaf/VMAF filter is not available in the current FFmpeg build (open issue). "
-    "PSNR and SSIM are provided as fallback objective quality metrics. "
-    "VMAF would provide better perceptual quality correlation."
-)
+# Achieved video bitrate further than this from the target: flagged, the
+# VMAF comparison is then not at "the same bitrate"
+BITRATE_TOLERANCE = 0.10
+
+# libvmaf's default model in the worker's VMAF build (ffmpeg-vmaf -h filter=libvmaf)
+VMAF_MODEL = "vmaf_v0.6.1 (libvmaf default)"
 
 
 @router.post("/encode-compare", response_model=EncodeComparisonResponse)
@@ -207,99 +239,85 @@ def encode_compare(
     bitrate: int = Query(1000, ge=50, le=50000,
                          description="Target bitrate in kbps for all codecs"),
 ) -> EncodeComparisonResponse:
-    """Encode the same video segment with VP8, VP9, HEVC, and AV1 (SVT) at the same target bitrate.
+    """Codec Wars: H.264, VP8, VP9, HEVC and AV1 (SVT) at the same target bitrate.
 
-    Runs 2-pass CBR encoding for each codec and measures encoding time, output size,
-    achieved bitrate, and quality metrics (PSNR/SSIM vs source).
-    libvmaf is unavailable in the current FFmpeg build; PSNR/SSIM are used as fallback.
-    The temporary files are deleted after measurement.
-    Returns a comparison table with all metrics.
+    For each codec: encode of the segment at the target bitrate (2-pass,
+    1-pass VBR for AV1, see _ENCODER_INFO; wall-clock time measured
+    here), then VMAF of the encode against the same segment of the source
+    at the source resolution (worker /video/vmaf, libvmaf default model).
+    The encode is deleted once measured.
+
+    Every step must succeed (P2 Ex 3b): a failed encode or VMAF measurement
+    answers 502 with a generic message; no score is ever left empty or
+    made up. Long: run it once for the final measurement, not per request.
     """
     source = _source_video(video)
     client = get_ffmpeg_client()
 
-    # Check codec availability before starting
+    # Check codec and libvmaf availability before starting
     try:
         codecs_info = client.get_codecs()
     except Exception as e:
         raise public_error(502, "Video codecs check failed", e)
-
-    # Verify all required codecs are available
     for codec in COMPARE_CODECS:
         if not codecs_info["codecs"].get(codec.value, False):
             raise HTTPException(400, f"Codec '{codec.value}' is not available in the worker")
+    threads = codecs_info.get("encode_threads")
+    if not codecs_info["filters"].get("libvmaf", False):
+        raise HTTPException(503, "VMAF (libvmaf) is not available in the worker")
 
     results = []
-
+    width = height = 0
     for codec in COMPARE_CODECS:
-        encoder, container = _ENCODER_INFO[codec]
-        output_filename = f"video_compare_{codec.value}_{uuid.uuid4().hex}.{container}"
-        output_path = Path("/data") / output_filename
-
-        # Time the encoding
-        import time
-        start_time = time.monotonic()
-
+        info = _ENCODER_INFO[codec]
+        started = time.monotonic()
         try:
             output_path = client.encode_video(source.name, codec.value, start, duration, bitrate)
         except Exception as e:
             raise public_error(502, f"Video encoding failed for {codec.value}", e)
+        encoding_time = time.monotonic() - started
 
-        encoding_time = time.monotonic() - start_time
-
-        # Get output file size and compute achieved bitrate
-        output_size = output_path.stat().st_size
-        achieved_bitrate = round(output_size * 8 / duration / 1000, 1)
-
-        # Compute PSNR/SSIM vs source (using worker's /metrics)
-        psnr = None
-        ssim = None
         try:
-            # Create a reference file from the source segment (re-encoded with x264 lossless-ish for comparison)
-            # For simplicity, we use the source segment directly as reference
-            # Note: This compares codec output to source, not codec vs codec
-            ref_filename = f"video_compare_ref_{uuid.uuid4().hex}.mp4"
-            ref_path = Path("/data") / ref_filename
-            try:
-                ref_path = client.resize_video(source.name, 1280, 720, start, duration)
-                # Note: resize_video uses x264 CRF 23, not the original source
-                # For true source comparison we'd need to extract raw frames
-                # This is a practical approximation
-                metrics_result = client._worker_op("/metrics", {
-                    "reference_file": ref_path.name,
-                    "distorted_file": output_path.name
-                })
-                psnr = round(metrics_result.get("psnr", 0.0), 2)
-                ssim = round(metrics_result.get("ssim", 0.0), 4)
-            finally:
-                if ref_path.exists():
-                    ref_path.unlink(missing_ok=True)
-        except Exception:
-            # Metrics are optional; continue without them
-            pass
+            output_size = output_path.stat().st_size
+            scores = client.vmaf(output_path, source.name, start, duration)
+        except Exception as e:
+            raise public_error(502, f"VMAF measurement failed for {codec.value}", e)
+        finally:
+            output_path.unlink(missing_ok=True)
 
+        width, height = scores["width"], scores["height"]
+        video_kbps = scores["video_bytes"] * 8 / duration / 1000
         results.append(EncodeComparisonResult(
             codec=codec.value,
-            encoder=encoder,
-            container=container,
+            encoder=info.encoder,
+            preset=info.preset,
+            rate_control=info.rate_control,
+            threads=info.threads_option.format(n=threads) if threads else "encoder default",
+            container=info.container,
             encoding_time_s=round(encoding_time, 1),
             output_size_bytes=output_size,
-            bitrate_kbps=achieved_bitrate,
-            psnr=psnr,
-            ssim=ssim,
+            video_bytes=scores["video_bytes"],
+            video_bitrate_kbps=round(video_kbps, 1),
+            bitrate_deviation_pct=round((video_kbps - bitrate) / bitrate * 100, 1),
+            bitrate_off_target=abs(video_kbps - bitrate) > BITRATE_TOLERANCE * bitrate,
+            vmaf_mean=round(scores["vmaf_mean"], 2),
+            vmaf_min=round(scores["vmaf_min"], 2),
+            vmaf_harmonic_mean=round(scores["vmaf_harmonic_mean"], 2),
+            frames=scores["frames"],
         ))
-
-        # Clean up output file
-        if output_path.exists():
-            output_path.unlink(missing_ok=True)
 
     return EncodeComparisonResponse(
         source_video=source.name,
         start=start,
         duration=duration,
         target_bitrate_kbps=bitrate,
+        width=width,
+        height=height,
+        vmaf_model=VMAF_MODEL,
+        encode_threads=threads,
+        cpu_limit=codecs_info.get("cpu_limit"),
+        bitrate_tolerance_pct=round(BITRATE_TOLERANCE * 100),
         results=results,
-        note=VMAF_NOTE,
     )
 
 

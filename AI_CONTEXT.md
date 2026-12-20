@@ -64,6 +64,8 @@ exactly the files it created, and the router returns the result.
   - `/video/gop` – `input_video`, `start`, `duration` 1..10 s; ffprobe frame types/sizes
   - `/video/gop-encode` – `g` 1..300, `bf` 0..16, `start`, `duration` 1..10 s; x264 encode,
     output `.mp4`, then ffprobe of the output's frames (section 5)
+  - `/video/vmaf` – `distorted_file` (`.mp4`/`.webm` in `/data`), `input_video`, `start`, `duration`;
+    VMAF with `ffmpeg-vmaf` (section 5)
 - Every file name goes through `safe_path()`: plain names only, resolved inside
   `DATA_DIR`, symlink escapes rejected. The output extension is fixed by the operation.
 - Every command gets `-protocol_whitelist file -max_pixels 25000000`; image
@@ -172,6 +174,16 @@ so either can delete the other's files in `/data`). Limits: api 1.5 GB / 2 CPU /
   (even, `_even_size()` shared with `/video/resize`), `gop` 1..600 (fixed GOP, no scene-cut keyframes,
   `_gop_args()`), `container: "mp4"` (VP9 in MP4 + AAC; never VP8) and `output_dir`
   (`ladder_<32 hex>` only, `safe_output_path()` into `OUTPUTS_DIR`). 2-pass logs are always deleted.
+  P2 Ex 3b: every encoder gets an explicit thread budget `ENCODE_THREADS` (env, default 2 = the CPU
+  limit; `_thread_args()`: `-threads`, x265 `pools`, SVT-AV1 `lp`) - without it SVT-AV1 sizes its
+  threads from the 16 host cores and exhausts the 512-PID limit (lp=2 still uses ~245 PIDs). With a
+  bitrate: AV1 (SVT) is 1-pass VBR (ffmpeg 5.1 libsvtav1 has no 2-pass, `-rc`/`-bitrate` do not exist),
+  VP9 2-pass VBR (CBR overshot +49 %); each pass may take 300 s (`VIDEO_ENCODE_PASS_TIMEOUT_S`).
+- Worker `/video/vmaf` (P2 Ex 3b): `ffmpeg-vmaf`/`ffprobe-vmaf` only (static n8.1.3 build), source cut
+  with the same `-ss`/`-t` as the encode, frames paired **by index** (`settb=AVTB,setpts=N`; WebM's 1 ms
+  timestamps broke timestamp pairing), default model, frame-count check, `parse_vmaf_log()` never
+  returns a default. `POST /video/encode-compare` (Ex 3): H.264/VP8/VP9/HEVC/AV1, VMAF, ±10 % bitrate
+  flag, 502 on any failure. Results and method: `docs/exercise3_codec_comparison.md`.
 - `POST /video/ladder` (P2 Ex 4): `services/ladder.py: run_ladder()` calls `encode_video()` per rung
   (1080p/720p/480p/360p, H.264 4500/2500/1200/700 kbps x codec factor, GOP = 2 s x fps from `probe_video`),
   skips rungs taller than the source, writes `outputs/<job_id>/manifest.json`, and reports each rung

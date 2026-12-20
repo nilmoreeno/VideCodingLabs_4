@@ -2364,3 +2364,230 @@ def test_ffmpeg_client_get_video_audio_tracks_unreachable(tmp_path):
                side_effect=real_requests.ConnectionError("down")):
         with pytest.raises(RuntimeError):
             fc.get_video_audio_tracks("clip.mp4")
+
+
+# ============================================================
+# P2 Ex 3b: POST /video/encode-compare with real VMAF
+# ============================================================
+
+COMPARE_CODECS_ALL = {c: True for c in ("h264", "vp8", "vp9", "hevc", "av1_aom", "av1_svt")}
+
+
+def _vmaf_scores(mean=90.123, video_bytes=250_000):
+    return {"vmaf_mean": mean, "vmaf_min": mean - 20, "vmaf_harmonic_mean": mean - 1,
+            "frames": 480, "video_bytes": video_bytes, "width": 1920, "height": 1080}
+
+
+def _compare_mock(mock_get_client, data_dir, libvmaf=True):
+    """Mock client: every codec available, encodes are real files in data_dir."""
+    mock = mock_get_client.return_value
+    mock.get_codecs.return_value = {"codecs": dict(COMPARE_CODECS_ALL),
+                                    "filters": {"vmaf": False, "libvmaf": libvmaf},
+                                    "encode_threads": 8, "cpu_limit": 8.0}
+    outputs = []
+
+    def encode(video, codec, start, duration, bitrate):
+        out = _fake_encode_output(data_dir, codec, content=b"x" * 1000)
+        outputs.append(out)
+        return out
+    mock.encode_video.side_effect = encode
+    mock.vmaf.return_value = _vmaf_scores()
+    return mock, outputs
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_encode_compare_reports_vmaf(mock_get_client, videos):
+    """Happy path: 5 codecs, VMAF, presets/rate control/threads reported, encodes deleted."""
+    _, data_dir = videos
+    mock, outputs = _compare_mock(mock_get_client, data_dir)
+    response = client.post("/video/encode-compare", params={
+        "video": "clip.mp4", "start": 0, "duration": 20, "bitrate": 1000})
+    assert response.status_code == 200
+    body = response.json()
+    assert [r["codec"] for r in body["results"]] == ["h264", "vp8", "vp9", "hevc", "av1_svt"]
+    assert (body["width"], body["height"]) == (1920, 1080)
+    assert body["vmaf_model"].startswith("vmaf_v0.6.1")
+    assert (body["encode_threads"], body["cpu_limit"]) == (8, 8.0)
+    assert body["bitrate_tolerance_pct"] == 10
+    assert "note" not in body                       # the old "VMAF unavailable" note is gone
+    threads = {r["codec"]: r["threads"] for r in body["results"]}
+    assert threads == {"h264": "-threads 8", "vp8": "-threads 8", "vp9": "-threads 8",
+                       "hevc": "-x265-params pools=8", "av1_svt": "-svtav1-params lp=8"}
+    av1 = body["results"][-1]
+    assert av1["encoder"] == "libsvtav1" and av1["preset"] == "-preset 10"
+    assert av1["rate_control"].startswith("1-pass VBR")
+    assert body["results"][1]["rate_control"].startswith("2-pass CBR")
+    assert body["results"][2]["rate_control"].startswith("2-pass VBR")      # VP9 (Ex 3b)
+    assert av1["vmaf_mean"] == 90.12 and av1["vmaf_min"] == 70.12
+    assert av1["vmaf_harmonic_mean"] == 89.12 and av1["frames"] == 480
+    assert av1["output_size_bytes"] == 1000 and av1["video_bytes"] == 250_000
+    assert av1["video_bitrate_kbps"] == 100.0       # 250 000 B * 8 / 20 s / 1000
+    assert av1["bitrate_deviation_pct"] == -90.0 and av1["bitrate_off_target"] is True
+    for call in mock.encode_video.call_args_list:
+        assert call.args[1:] == (call.args[1], 0, 20, 1000)
+    for call in mock.vmaf.call_args_list:
+        assert call.args[1:] == ("clip.mp4", 0, 20)
+    assert mock.vmaf.call_count == 5
+    assert outputs and not any(out.exists() for out in outputs)
+
+
+@pytest.mark.parametrize("video_bytes,off_target", [
+    (2_500_000, False),     # 1000 kbps over 20 s: on target
+    (2_750_000, False),     # +10 %: still inside the tolerance
+    (2_760_000, True),      # +10.4 %
+    (2_240_000, True),      # -10.4 %
+])
+@patch(VIDEO_CLIENT_PATCH)
+def test_encode_compare_flags_bitrate_off_target(mock_get_client, video_bytes, off_target,
+                                                 videos):
+    """A codec missing the target by more than 10 % is flagged."""
+    _, data_dir = videos
+    mock, _ = _compare_mock(mock_get_client, data_dir)
+    mock.vmaf.return_value = _vmaf_scores(video_bytes=video_bytes)
+    response = client.post("/video/encode-compare", params={
+        "video": "clip.mp4", "duration": 20, "bitrate": 1000})
+    assert response.status_code == 200
+    assert {r["bitrate_off_target"] for r in response.json()["results"]} == {off_target}
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_encode_compare_without_thread_info(mock_get_client, videos):
+    """An older worker without encode_threads: reported as the encoder default."""
+    _, data_dir = videos
+    mock, _ = _compare_mock(mock_get_client, data_dir)
+    del mock.get_codecs.return_value["encode_threads"]
+    response = client.post("/video/encode-compare", params={"video": "clip.mp4", "duration": 2})
+    assert response.status_code == 200
+    assert response.json()["encode_threads"] is None
+    assert {r["threads"] for r in response.json()["results"]} == {"encoder default"}
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_encode_compare_vmaf_failure_is_502_not_silent(mock_get_client, videos):
+    """A VMAF failure is reported (502, generic text), not swallowed into null scores."""
+    _, data_dir = videos
+    mock, outputs = _compare_mock(mock_get_client, data_dir)
+    mock.vmaf.side_effect = RuntimeError("FFmpeg /video/vmaf failed: secret /data/path")
+    response = client.post("/video/encode-compare", params={"video": "clip.mp4", "duration": 2})
+    assert response.status_code == 502
+    assert response.json()["detail"] == "VMAF measurement failed for h264"
+    assert "secret" not in response.text
+    mock.encode_video.assert_called_once()          # stops at the first failure
+    assert not any(out.exists() for out in outputs)  # the encode is still deleted
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_encode_compare_encode_failure_is_502(mock_get_client, videos):
+    """A failed encode answers 502 and VMAF is never run."""
+    _, data_dir = videos
+    mock, _ = _compare_mock(mock_get_client, data_dir)
+    mock.encode_video.side_effect = RuntimeError("worker detail")
+    response = client.post("/video/encode-compare", params={"video": "clip.mp4", "duration": 2})
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Video encoding failed for h264"
+    mock.vmaf.assert_not_called()
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_encode_compare_without_libvmaf_is_503(mock_get_client, videos):
+    """No libvmaf in the worker: refused up front, nothing is encoded."""
+    _, data_dir = videos
+    mock, _ = _compare_mock(mock_get_client, data_dir, libvmaf=False)
+    response = client.post("/video/encode-compare", params={"video": "clip.mp4", "duration": 2})
+    assert response.status_code == 503
+    mock.encode_video.assert_not_called()
+
+
+@pytest.mark.parametrize("params", [
+    {"duration": 0}, {"duration": 31}, {"bitrate": 49}, {"bitrate": 50001}, {"start": -1},
+])
+@patch(VIDEO_CLIENT_PATCH)
+def test_encode_compare_invalid_params(mock_get_client, params, videos):
+    """Out-of-range numbers: 422 and the worker is never called."""
+    response = client.post("/video/encode-compare", params={"video": "clip.mp4", **params})
+    assert response.status_code == 422
+    mock_get_client.return_value.encode_video.assert_not_called()
+
+
+def test_encode_compare_presets_match_worker():
+    """Presets, rate control and thread options reported are the worker's real options."""
+    import ffmpeg_worker
+    from app.routers.video import _ENCODER_INFO, COMPARE_CODECS
+    for codec in COMPARE_CODECS:
+        info = _ENCODER_INFO[codec]
+        worker_encoder, _, pass1, pass2 = ffmpeg_worker._ENCODE_CODEC_OPTS_CBR[codec.value]
+        assert info.encoder == worker_encoder
+        args = " ".join(pass2)
+        # 1-pass exactly where the worker has no pass-1 options
+        assert info.rate_control.startswith("1-pass") == (pass1 is None)
+        # libvpx CBR is exactly -minrate = -maxrate = -b:v (VP8); VP9 is VBR (Ex 3b)
+        if info.encoder.startswith("libvpx"):
+            mode = info.rate_control.split(":")[0]          # e.g. "2-pass CBR"
+            assert mode.endswith("CBR") == ("-minrate" in pass2), (codec, mode)
+        if codec.value == "hevc":
+            assert "-preset" not in pass1 + pass2 and "preset=" not in args
+        else:
+            assert info.preset in args, (codec, info.preset, args)
+            if pass1 is not None:
+                assert info.preset in " ".join(pass1)
+        threaded = " ".join(ffmpeg_worker._thread_args(codec.value, [], 8))
+        assert threaded == info.threads_option.format(n=8)
+
+
+class _FakeResponse:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self._body = body
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+def test_ffmpeg_client_vmaf_success(tmp_path):
+    """The client sends names + numbers only and returns the worker's scores."""
+    from services.ffmpeg_client import FFmpegClient
+    sent = {}
+
+    def fake_post(url, json, timeout):
+        sent.update(url=url, json=json, timeout=timeout)
+        return _FakeResponse(200, {"success": True, **_vmaf_scores(), "distorted_frames": 480})
+    with patch("services.ffmpeg_client.requests.post", side_effect=fake_post):
+        scores = FFmpegClient("http://worker", str(tmp_path)).vmaf(
+            tmp_path / "enc.mp4", "clip.mp4", 5, 20)
+    assert scores == _vmaf_scores()
+    assert sent["url"] == "http://worker/video/vmaf"
+    assert sent["json"] == {"distorted_file": "enc.mp4", "input_video": "clip.mp4",
+                            "start": 5, "duration": 20}
+    assert sent["timeout"] == FFmpegClient.VMAF_HTTP_TIMEOUT_S
+
+
+@pytest.mark.parametrize("response", [
+    _FakeResponse(200, {"success": False, "error": "FFmpeg operation failed"}),
+    _FakeResponse(500, {"success": True}),
+    _FakeResponse(200, ValueError("not json")),
+    _FakeResponse(200, {"success": True, **_vmaf_scores(), "vmaf_mean": None}),
+    _FakeResponse(200, {"success": True, **_vmaf_scores(), "vmaf_mean": 101}),
+    _FakeResponse(200, {"success": True, **_vmaf_scores(), "vmaf_min": True}),
+    _FakeResponse(200, {"success": True, **_vmaf_scores(), "frames": "480"}),
+])
+def test_ffmpeg_client_vmaf_errors_raise(tmp_path, response):
+    """Any failed or invalid answer raises RuntimeError: no default score."""
+    from services.ffmpeg_client import FFmpegClient
+    with patch("services.ffmpeg_client.requests.post", return_value=response):
+        with pytest.raises(RuntimeError):
+            FFmpegClient("http://worker", str(tmp_path)).vmaf(tmp_path / "e.mp4", "c.mp4", 0, 1)
+
+
+def test_ffmpeg_client_vmaf_unreachable_and_unconfigured(tmp_path, monkeypatch):
+    """Connection errors and a missing FFMPEG_SERVICE_URL raise RuntimeError."""
+    import requests as real_requests
+    from services.ffmpeg_client import FFmpegClient
+    with patch("services.ffmpeg_client.requests.post",
+               side_effect=real_requests.ConnectionError("down")):
+        with pytest.raises(RuntimeError):
+            FFmpegClient("http://worker", str(tmp_path)).vmaf(tmp_path / "e.mp4", "c.mp4", 0, 1)
+    monkeypatch.delenv("FFMPEG_SERVICE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        FFmpegClient(shared_data_dir=str(tmp_path)).vmaf(tmp_path / "e.mp4", "c.mp4", 0, 1)

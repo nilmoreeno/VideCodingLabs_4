@@ -170,10 +170,14 @@ _ENCODE_CODEC_OPTS_CBR = {
              "-deadline", "good", "-cpu-used", "2", "-pass", "1", "-passlogfile", "{logfile}"],
             ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
              "-deadline", "good", "-cpu-used", "2", "-pass", "2", "-passlogfile", "{logfile}"]),
+    # vp9 (changed in P2 Ex 3b): 2-pass VBR, -b:v only. Measured on BBB 1080p
+    # 0-20 s at 1000k (8 threads): -b:v = -minrate = -maxrate gave 1490 kbps
+    # (+49 %), adding -bufsize 2000k gave a byte-identical file, -b:v alone
+    # gave 972 kbps (-2.8 %). See docs/exercise3_codec_comparison.md.
     "vp9": ("libvpx-vp9", ".webm",
-            ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+            ["-b:v", "{bitrate}k",
              "-deadline", "good", "-cpu-used", "2", "-pass", "1", "-passlogfile", "{logfile}"],
-            ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+            ["-b:v", "{bitrate}k",
              "-deadline", "good", "-cpu-used", "2", "-pass", "2", "-passlogfile", "{logfile}"]),
     "hevc": ("libx265", ".mp4",
              ["-b:v", "{bitrate}k", "-x265-params", "pass=1:bitrate={bitrate}:vbv-maxrate={bitrate}:vbv-bufsize={bufsize}:rc-lookahead=10"],
@@ -183,10 +187,74 @@ _ENCODE_CODEC_OPTS_CBR = {
                  "-cpu-used", "4", "-pass", "1", "-passlogfile", "{logfile}"],
                 ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
                  "-cpu-used", "4", "-pass", "2", "-passlogfile", "{logfile}"]),
+    # av1_svt (fixed in P2 Ex 3b): 1-pass VBR, pass1 is None. The old options
+    # (-rc cbr -bitrate N -pass 1/2) were never applied: ffmpeg 5.1's
+    # libsvtav1 has no -rc/-bitrate options and no 2-pass support, so SVT ran
+    # CRF 35 (its log: "BRC mode / rate factor : CRF / 35"). -b:v without
+    # -maxrate selects VBR (libsvtav1.c, release/5.1); CBR is refused by
+    # SVT-AV1 1.4.1 in random-access mode ("CBR Rate control is currently not
+    # supported for SVT_AV1_PRED_RANDOM_ACCESS, switching to VBR").
+    # https://github.com/FFmpeg/FFmpeg/blob/release/5.1/libavcodec/libsvtav1.c
+    # https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/v1.4.1/Source/Lib/Encoder/Globals/EbEncHandle.c
     "av1_svt": ("libsvtav1", ".mp4",
-                ["-rc", "cbr", "-bitrate", "{bitrate}", "-preset", "10", "-pass", "1", "-passlogfile", "{logfile}"],
-                ["-rc", "cbr", "-bitrate", "{bitrate}", "-preset", "10", "-pass", "2", "-passlogfile", "{logfile}"]),
+                None,
+                ["-b:v", "{bitrate}k", "-preset", "10"]),
 }
+
+# Encoder threads (P2 Ex 3b). Encoders size their thread pools from the
+# host's core count (16 here), not from the container's CPU limit: SVT-AV1
+# then created threads until the container's 512-PID limit was reached and
+# hung (see docs/agent_incidents.md). Every encoder gets the same explicit
+# budget, ENCODE_THREADS (env, default 2 = the compose CPU limit).
+ENCODE_THREADS_MIN, ENCODE_THREADS_MAX = 1, 16
+
+
+def _encode_threads():
+    """ENCODE_THREADS from the environment, 1..16; 2 if unset or invalid."""
+    raw = os.environ.get("ENCODE_THREADS", "2")
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if not ENCODE_THREADS_MIN <= value <= ENCODE_THREADS_MAX:
+        logger.warning("ENCODE_THREADS=%r invalid, using 2", raw[:16])
+        return 2
+    return value
+
+
+def _merge_param(args, option, extra):
+    """Append key=value pairs to an existing -x265-params/-svtav1-params, or add it."""
+    args = list(args)
+    if option in args:
+        i = args.index(option) + 1
+        args[i] = f"{args[i]}:{extra}"
+    else:
+        args += [option, extra]
+    return args
+
+
+def _thread_args(codec, args, threads):
+    """Encoder args with an explicit thread budget of `threads` (P2 Ex 3b).
+
+    x264, libvpx (VP8/VP9) and libaom use -threads; x265 its thread pool
+    size (pools=N, https://x265.readthedocs.io/en/master/cli.html#performance-options);
+    SVT-AV1 its logical processors (lp=N, SVT-AV1 Docs/Parameters.md).
+    """
+    if codec == "hevc":
+        return _merge_param(args, "-x265-params", f"pools={threads:d}")
+    if codec == "av1_svt":
+        return _merge_param(args, "-svtav1-params", f"lp={threads:d}")
+    return [*args, "-threads", str(threads)]
+
+
+def _cpu_limit():
+    """CPU limit of this container from cgroup v2 cpu.max (e.g. 2.0), or None."""
+    try:
+        with open("/sys/fs/cgroup/cpu.max", encoding="ascii") as f:
+            quota, period = f.read().split()[:2]
+        return None if quota == "max" else round(int(quota) / int(period), 2)
+    except (OSError, ValueError):
+        return None
 
 # P2 Ex 4 (encoding ladder) options of /video/encode, all optional:
 # - width/height: scale to exactly that size (same bounds and even rule as
@@ -202,6 +270,24 @@ ENCODE_GOP_MIN, ENCODE_GOP_MAX = 1, 600
 ENCODE_MP4_CODECS = ("h264", "vp9", "hevc", "av1_aom", "av1_svt")
 OUTPUTS_DIR = os.environ.get("OUTPUTS_DIR", "/outputs")
 OUTPUT_DIR_RE = re.compile(r"^ladder_[0-9a-f]{32}$")
+
+# 2-pass encodes (bitrate set): each pass may take up to this long (P2 Ex 3b).
+# A 20 s 1080p VP9/AV1 pass does not fit in VIDEO_FFMPEG_TIMEOUT_S (90 s) on
+# 2 CPUs. Approved by the user: 300 s per pass.
+VIDEO_ENCODE_PASS_TIMEOUT_S = 300
+
+# POST /video/vmaf (P2 Ex 3b): VMAF of an encode against the same segment of
+# its source. Debian's ffmpeg has no libvmaf, so this operation (and only this
+# one) uses the pinned static build installed by Dockerfile.ffmpeg; its
+# ffprobe is used for the probes of this operation so both come from the same
+# build. Default VMAF model (built into libvmaf).
+# https://ffmpeg.org/ffmpeg-filters.html#libvmaf
+VMAF_FFMPEG = "ffmpeg-vmaf"
+VMAF_FFPROBE = "ffprobe-vmaf"
+VMAF_THREADS = 2                    # the ffmpeg container has 2 CPUs
+VIDEO_VMAF_TIMEOUT_S = 300          # 20 s of 1080p (480 frames) + decoding
+VMAF_PROBE_TIMEOUT_S = 60           # -count_frames decodes the whole encode
+VMAF_DISTORTED_SUFFIXES = (".mp4", ".webm")
 
 
 def _gop_args(codec, args, gop):
@@ -317,6 +403,37 @@ def parse_metric(metric, stderr):
     return 0.0
 
 
+def parse_vmaf_log(text):
+    """Pooled VMAF scores and frame count from a libvmaf JSON log (P2 Ex 3b).
+
+    The log is written by libvmaf=log_fmt=json; its "pooled_metrics.vmaf"
+    object holds min/max/mean/harmonic_mean over all frames. Returns
+    {"vmaf_mean", "vmaf_min", "vmaf_harmonic_mean", "frames"}.
+
+    Raises:
+        ValueError: not JSON, keys missing, no frames, or a score outside
+        0..100 (never returns a default value: a missing score is an error).
+    """
+    try:
+        log = json.loads(text)
+        pooled = log["pooled_metrics"]["vmaf"]
+        frames = log["frames"]
+        scores = {
+            "vmaf_mean": float(pooled["mean"]),
+            "vmaf_min": float(pooled["min"]),
+            "vmaf_harmonic_mean": float(pooled["harmonic_mean"]),
+        }
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"VMAF log not recognised: {type(e).__name__}") from e
+    if not isinstance(frames, list) or not frames:
+        raise ValueError("VMAF log has no frames")
+    for name, value in scores.items():
+        # NaN fails both comparisons, so it is rejected too
+        if not 0.0 <= value <= 100.0:
+            raise ValueError(f"VMAF {name} out of range")
+    return {**scores, "frames": len(frames)}
+
+
 def parse_ffmpeg_version(stdout):
     """Version token from `ffmpeg -version` output, or None if not recognised."""
     match = FFMPEG_VERSION_RE.match(stdout or "")
@@ -355,10 +472,11 @@ def _detect_codecs():
     except Exception as e:
         logger.warning("ffmpeg -encoders failed: %s", e)
 
-    # Check filters (for VMAF)
+    # Check filters (for VMAF) in the VMAF build (P2 Ex 3b): Debian's ffmpeg
+    # has no libvmaf, the /video/vmaf operation runs VMAF_FFMPEG
     try:
         result = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-filters"],
+            [VMAF_FFMPEG, "-hide_banner", "-filters"],
             capture_output=True, text=True, timeout=10, cwd=DATA_DIR
         )
         if result.returncode == 0:
@@ -492,6 +610,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._handle_video_bbb_container(data)
         elif path == "/video/encode":
             self._handle_video_encode(data)
+        elif path == "/video/vmaf":
+            self._handle_video_vmaf(data)
         else:
             self._send_error(404, f"Unknown endpoint: {path}")
 
@@ -1501,8 +1621,11 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
         ]
 
+        threads = _encode_threads()
+
         if use_cbr:
-            # 2-pass encoding for a consistent bitrate
+            # 2-pass encoding for a consistent bitrate (1-pass VBR for
+            # av1_svt, whose pass1_args is None, see _ENCODE_CODEC_OPTS_CBR)
             # bufsize = bitrate * 2 (x264 / x265 VBV buffer)
             bufsize = bitrate * 2
             logfile = os.path.join(DATA_DIR, f"passlog_{uuid.uuid4().hex}")
@@ -1511,17 +1634,22 @@ class FFmpegHandler(BaseHTTPRequestHandler):
                 return [arg.format(bitrate=bitrate, bufsize=bufsize, logfile=logfile)
                         for arg in args]
 
+            def video_args(args):
+                return _thread_args(codec, _gop_args(codec, fill(args), gop), threads)
+
             try:
-                # Pass 1: video only, same scale and GOP as pass 2, output discarded
-                pass1_cmd = [*input_args, "-map", "0:v:0", "-an", *scale_args,
-                             "-c:v", encoder, *_gop_args(codec, fill(pass1_args), gop),
-                             "-f", "null", os.path.devnull]
-                result = self._run_ffmpeg(pass1_cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
+                result = {"success": True}
+                if pass1_args is not None:
+                    # Pass 1: video only, same scale and GOP as pass 2, output discarded
+                    pass1_cmd = [*input_args, "-map", "0:v:0", "-an", *scale_args,
+                                 "-c:v", encoder, *video_args(pass1_args),
+                                 "-f", "null", os.path.devnull]
+                    result = self._run_ffmpeg(pass1_cmd, timeout=VIDEO_ENCODE_PASS_TIMEOUT_S)
                 if result.get("success"):
                     pass2_cmd = [*input_args, "-map", "0:v:0", "-map", "0:a:0?", *scale_args,
-                                 "-c:v", encoder, *_gop_args(codec, fill(pass2_args), gop),
+                                 "-c:v", encoder, *video_args(pass2_args),
                                  *output_args]
-                    result = self._run_ffmpeg(pass2_cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
+                    result = self._run_ffmpeg(pass2_cmd, timeout=VIDEO_ENCODE_PASS_TIMEOUT_S)
             finally:
                 # Pass logs: libvpx/x264 append "-0.log" (+ ".mbtree"), so
                 # remove every file that starts with the log name
@@ -1537,10 +1665,132 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             # CRF-based encoding (original behavior)
             cmd = [
                 *input_args, "-map", "0:v:0", "-map", "0:a:0?", *scale_args,
-                "-c:v", encoder, *_gop_args(codec, extra_args, gop),
+                "-c:v", encoder,
+                *_thread_args(codec, _gop_args(codec, extra_args, gop), threads),
                 *output_args,
             ]
             self._send_result(self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S))
+
+    def _vmaf_probe(self, path, entries, count_frames=False):
+        """Parsed ffprobe-vmaf JSON of the first video stream of path, or None (P2 Ex 3b)."""
+        cmd = [VMAF_FFPROBE, "-v", "error", "-protocol_whitelist", "file",
+               "-select_streams", "v:0", *(["-count_frames"] if count_frames else []),
+               "-show_entries", entries, "-of", "json", path]
+        result = self._run_ffmpeg(cmd, timeout=VMAF_PROBE_TIMEOUT_S)
+        if not result.get("success"):
+            logger.warning("ffprobe-vmaf failed: %r", (result.get("stderr") or "")[-300:])
+            return None
+        try:
+            return json.loads(result.get("stdout") or "")
+        except json.JSONDecodeError:
+            logger.warning("ffprobe-vmaf output not JSON: %r", (result.get("stdout") or "")[:200])
+            return None
+
+    def _handle_video_vmaf(self, data):
+        """VMAF of an encode against the same segment of its source (P2 Ex 3b).
+
+        Input: {"distorted_file": plain .mp4/.webm name in DATA_DIR (the
+        encode), "input_video": source name in VIDEOS_DIR, "start": int s,
+        "duration": int s} - start/duration must be the ones used for the
+        encode, so both inputs begin on the same source frame.
+
+        Fixed command (VMAF_FFMPEG): the source is cut with the same
+        -ss/-t as /video/encode (accurate seek, decoded from the previous
+        keyframe); both streams get frame-index timestamps (frames paired
+        by index) and yuv420p; the encode is scaled (bicubic) to the source
+        size, a no-op when equal. libvmaf
+        takes the distorted stream first and the reference second, default
+        model, JSON log in DATA_DIR (always deleted).
+        https://ffmpeg.org/ffmpeg-filters.html#libvmaf
+
+        Answers {"success": true, "vmaf_mean", "vmaf_min",
+        "vmaf_harmonic_mean", "frames", "distorted_frames", "video_bytes",
+        "width", "height"}. Every failure (ffmpeg, unreadable log, frame
+        count mismatch) is an error: no score is ever made up.
+        """
+        distorted_name = data.get("distorted_file")
+        if not isinstance(distorted_name, str) \
+                or not distorted_name.lower().endswith(VMAF_DISTORTED_SUFFIXES):
+            self._send_error(400, "distorted_file must be a .mp4 or .webm file name")
+            return
+        start = self._int_param({"start": data.get("start", 0)}, "start",
+                                0, VIDEO_START_MAX_S)
+        if start is None:
+            return
+        duration = self._int_param({"duration": data.get("duration")}, "duration",
+                                   VIDEO_ENCODE_DURATION_MIN_S, VIDEO_ENCODE_DURATION_MAX_S)
+        if duration is None:
+            return
+        distorted = safe_path(distorted_name)
+        source = safe_video_path(data.get("input_video"))
+        if distorted is None or source is None:
+            self._send_error(400, "File names must be plain names inside the video/shared directory")
+            return
+        if not os.path.isfile(distorted) or not os.path.isfile(source):
+            self._send_error(404, "Input file not found")
+            return
+
+        # Reference size (the encode is compared at the source resolution)
+        # and the encode's decoded frame count + video bytes (audio excluded)
+        ref_probe = self._vmaf_probe(source, "stream=width,height")
+        dist_probe = self._vmaf_probe(distorted, "stream=nb_read_frames:packet=size",
+                                      count_frames=True)
+        try:
+            width = int(ref_probe["streams"][0]["width"])
+            height = int(ref_probe["streams"][0]["height"])
+            distorted_frames = int(dist_probe["streams"][0]["nb_read_frames"])
+            video_bytes = sum(int(p["size"]) for p in dist_probe["packets"])
+        except (TypeError, KeyError, IndexError, ValueError):
+            logger.warning("VMAF probes not recognised: ref=%r dist=%r",
+                           str(ref_probe)[:200], str(dist_probe)[:200])
+            self._send_json({"success": False, "error": "FFmpeg operation failed"})
+            return
+
+        log_name = f"vmaf_{uuid.uuid4().hex}.json"   # relative: ffmpeg runs in DATA_DIR
+        # Frames are paired by INDEX, not by timestamp: WebM stores 1 ms
+        # timestamps, so at 24 fps every third one rounds down and libvmaf's
+        # timestamp sync paired it with the previous source frame (VP9 3 s
+        # test: per-frame VMAF fell to 0 on frames 3k+2). Both streams are
+        # CFR cuts starting on the same frame; the frame counts are checked.
+        graph = (
+            f"[0:v]settb=AVTB,setpts=N,scale={width:d}:{height:d}:flags=bicubic,"
+            f"format=yuv420p[dist];"
+            f"[1:v]settb=AVTB,setpts=N,format=yuv420p[ref];"
+            f"[dist][ref]libvmaf=log_fmt=json:log_path={log_name}"
+            f":n_threads={VMAF_THREADS:d}:shortest=1"
+        )
+        cmd = [VMAF_FFMPEG, "-y", "-nostdin", "-loglevel", "error",
+               *INPUT_OPTS, "-i", distorted,
+               *INPUT_OPTS, "-ss", str(start), "-t", str(duration), "-i", source,
+               "-lavfi", graph, "-an", "-f", "null", os.path.devnull]
+        log_path = os.path.join(DATA_DIR, log_name)
+        try:
+            result = self._run_ffmpeg(cmd, timeout=VIDEO_VMAF_TIMEOUT_S)
+            if not result.get("success"):
+                self._send_result(result)
+                return
+            try:
+                with open(log_path, encoding="utf-8") as f:
+                    scores = parse_vmaf_log(f.read())
+            except (OSError, ValueError) as e:
+                logger.warning("VMAF log unusable: %s", e)
+                self._send_json({"success": False, "error": "FFmpeg operation failed"})
+                return
+        finally:
+            try:
+                os.remove(log_path)
+            except OSError:
+                pass
+
+        # Every frame of the encode must have been compared with one
+        # reference frame; otherwise the score is not of this encode
+        if scores["frames"] != distorted_frames:
+            logger.warning("VMAF frame count mismatch: vmaf=%d distorted=%d",
+                           scores["frames"], distorted_frames)
+            self._send_json({"success": False, "error": "VMAF frame count mismatch"})
+            return
+        self._send_json({"success": True, **scores, "distorted_frames": distorted_frames,
+                         "video_bytes": video_bytes, "width": width, "height": height})
 
     def _handle_version(self):
         """Report the installed ffmpeg version.
@@ -1567,7 +1817,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         filters (VMAF).
         """
         codecs_data = get_codecs()
-        self._send_json({"success": True, **codecs_data})
+        # P2 Ex 3b: the encoders' thread budget and the container's CPU
+        # limit, so measured encoding times can be reported with them
+        self._send_json({"success": True, **codecs_data,
+                         "encode_threads": _encode_threads(), "cpu_limit": _cpu_limit()})
 
     def _run_ffmpeg(self, cmd, timeout=FFMPEG_TIMEOUT_S):
         """Run ffmpeg command and return result dict.

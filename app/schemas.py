@@ -316,25 +316,39 @@ class VideoEncodeResponse(BaseModel):
 
 
 class EncodeComparisonResult(BaseModel):
-    """Result for a single codec in the codec comparison (P2 Ex 3)."""
-    codec: str = Field(..., description="Codec name (vp8, vp9, hevc, av1_svt)")
-    encoder: str = Field(..., description="Encoder used (libvpx, libvpx-vp9, libx265, libsvtav1)")
+    """Result for a single codec in the codec comparison (P2 Ex 3, VMAF since Ex 3b)."""
+    codec: str = Field(..., description="Codec name (h264, vp8, vp9, hevc, av1_svt)")
+    encoder: str = Field(..., description="Encoder used (libx264, libvpx, libvpx-vp9, libx265, libsvtav1)")
+    preset: str = Field(..., description="Speed preset / options of the encoder")
+    rate_control: str = Field(..., description="Rate-control mode and passes used for the target bitrate")
+    threads: str = Field(..., description="Thread option given to the encoder")
     container: str = Field(..., description="Output container (webm, mp4)")
-    encoding_time_s: float = Field(..., description="Encoding time in seconds")
-    output_size_bytes: int = Field(..., description="Output file size in bytes")
-    bitrate_kbps: float = Field(..., description="Achieved bitrate in kbps")
-    psnr: Optional[float] = Field(None, description="PSNR vs source (dB), None if VMAF unavailable")
-    ssim: Optional[float] = Field(None, description="SSIM vs source, None if VMAF unavailable")
+    encoding_time_s: float = Field(..., description="Wall-clock time of the encode (all passes) in seconds")
+    output_size_bytes: int = Field(..., description="Output file size in bytes (video + audio)")
+    video_bytes: int = Field(..., description="Size of the video stream only, in bytes")
+    video_bitrate_kbps: float = Field(..., description="Achieved video bitrate in kbps (video stream only)")
+    bitrate_deviation_pct: float = Field(..., description="Achieved vs target video bitrate, in %")
+    bitrate_off_target: bool = Field(..., description="True if the achieved bitrate misses the "
+                                                      "target by more than the tolerance")
+    vmaf_mean: float = Field(..., description="Mean VMAF vs the source segment (0-100)")
+    vmaf_min: float = Field(..., description="Lowest per-frame VMAF")
+    vmaf_harmonic_mean: float = Field(..., description="Harmonic mean of per-frame VMAF")
+    frames: int = Field(..., description="Frames compared by VMAF")
 
 
 class EncodeComparisonResponse(BaseModel):
-    """Response for POST /video/encode-compare (P2 Ex 3)."""
+    """Response for POST /video/encode-compare (P2 Ex 3, VMAF since Ex 3b)."""
     source_video: str = Field(..., description="Source video file name")
     start: int = Field(..., description="Segment start in seconds")
     duration: int = Field(..., description="Segment length in seconds")
     target_bitrate_kbps: int = Field(..., description="Target bitrate in kbps")
+    width: int = Field(..., description="Resolution VMAF was computed at (source width)")
+    height: int = Field(..., description="Resolution VMAF was computed at (source height)")
+    vmaf_model: str = Field(..., description="VMAF model used")
+    encode_threads: Optional[int] = Field(None, description="Worker thread budget per encoder (ENCODE_THREADS)")
+    cpu_limit: Optional[float] = Field(None, description="CPU limit of the worker container (cgroup)")
+    bitrate_tolerance_pct: int = Field(..., description="Tolerance for bitrate_off_target, in %")
     results: List[EncodeComparisonResult] = Field(..., description="Per-codec results")
-    note: str = Field(..., description="Note about metrics (VMAF unavailable, using PSNR/SSIM)")
 
 class LadderRungResult(BaseModel):
     """One rung of an encoding ladder (P2 Ex 4)."""

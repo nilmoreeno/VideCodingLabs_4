@@ -1472,7 +1472,7 @@ class FakeCodecsFFmpeg(FakeFFmpeg):
         super().__call__(cmd, **kwargs)
         if cmd[0] == "ffmpeg" and "-encoders" in cmd:
             stdout = self.encoders_stdout
-        elif cmd[0] == "ffmpeg" and "-filters" in cmd:
+        elif cmd[0] == ffmpeg_worker.VMAF_FFMPEG and "-filters" in cmd:
             stdout = self.filters_stdout
         else:
             stdout = ""
@@ -1565,6 +1565,7 @@ def test_codecs_detects_all_available(codecs_worker_all):
     assert len(fake.commands) == 2
     assert fake.commands[0][2] == "-encoders"
     assert fake.commands[1][2] == "-filters"
+    assert fake.commands[1][0] == ffmpeg_worker.VMAF_FFMPEG   # libvmaf is in the VMAF build (Ex 3b)
 
 
 def test_codecs_missing_vmaf(codecs_worker_no_vmaf):
@@ -1604,7 +1605,7 @@ def test_codecs_ffmpeg_failure_is_generic(tmp_path, monkeypatch):
     """If ffmpeg -encoders/-filters fails, _detect_codecs returns all false."""
     # Test the detection function directly with a mocked subprocess
     def failing_run(cmd, **kw):
-        if cmd[0] == "ffmpeg" and ("-encoders" in cmd or "-filters" in cmd):
+        if cmd[0] in ("ffmpeg", ffmpeg_worker.VMAF_FFMPEG) and ("-encoders" in cmd or "-filters" in cmd):
             return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ffmpeg error")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
     monkeypatch.setattr(ffmpeg_worker.subprocess, "run", failing_run)
@@ -1612,3 +1613,361 @@ def test_codecs_ffmpeg_failure_is_generic(tmp_path, monkeypatch):
     result = ffmpeg_worker._detect_codecs()
     assert all(v is False for v in result["codecs"].values())
     assert all(v is False for v in result["filters"].values())
+
+
+# ============================================================
+# /video/vmaf (P2 Ex 3b): real VMAF with the libvmaf build
+# ============================================================
+
+def _vmaf_log(frames=3, mean=91.5, minimum=80.25, harmonic=90.75):
+    """A libvmaf JSON log as written by log_fmt=json (only the keys we read)."""
+    return json.dumps({
+        "version": "test",
+        "frames": [{"frameNum": i, "metrics": {"vmaf": mean}} for i in range(frames)],
+        "pooled_metrics": {"vmaf": {"min": minimum, "max": 99.0, "mean": mean,
+                                    "harmonic_mean": harmonic}},
+    })
+
+
+def test_parse_vmaf_log_valid():
+    """Pooled mean/min/harmonic mean and the frame count are read from the log."""
+    assert ffmpeg_worker.parse_vmaf_log(_vmaf_log(frames=48)) == {
+        "vmaf_mean": 91.5, "vmaf_min": 80.25, "vmaf_harmonic_mean": 90.75, "frames": 48}
+
+
+@pytest.mark.parametrize("text", [
+    "",                                                        # empty log
+    "not json",
+    "[]",                                                      # wrong top level
+    json.dumps({"frames": [{}]}),                              # no pooled_metrics
+    json.dumps({"frames": [{}], "pooled_metrics": {"psnr": {}}}),   # no vmaf
+    json.dumps({"frames": [{}], "pooled_metrics": {"vmaf": {"mean": 90}}}),  # no min
+    json.dumps({"frames": [{}], "pooled_metrics": {"vmaf": {
+        "mean": "x", "min": 1, "harmonic_mean": 1}}}),         # not a number
+    _vmaf_log(frames=0),                                       # no frames
+    _vmaf_log(mean=101.0),                                     # out of range
+    _vmaf_log(minimum=-1.0),
+    _vmaf_log(harmonic=float("nan")),
+])
+def test_parse_vmaf_log_rejects_bad_logs(text):
+    """A missing or impossible score raises: never a default 0.0 (unlike parse_metric)."""
+    with pytest.raises(ValueError):
+        ffmpeg_worker.parse_vmaf_log(text)
+
+
+class FakeVmafFFmpeg(FakeFFmpeg):
+    """FakeFFmpeg for /video/vmaf: answers both ffprobe-vmaf probes and writes the log.
+
+    log: text written to the libvmaf log_path (None = ffmpeg writes no log);
+    vmaf_returncode / probe_returncode: simulate a failing run.
+    """
+
+    def __init__(self, log=None, frames=3, vmaf_returncode=0, probe_returncode=0,
+                 ref_size=(320, 240)):
+        super().__init__()
+        self.log = _vmaf_log(frames=frames) if log is None else log
+        self.frames = frames
+        self.vmaf_returncode = vmaf_returncode
+        self.probe_returncode = probe_returncode
+        self.ref_size = ref_size
+        self.log_paths = []
+
+    def __call__(self, cmd, **kwargs):
+        super().__call__(cmd, **kwargs)
+        if cmd[0] == ffmpeg_worker.VMAF_FFPROBE:
+            if "-count_frames" in cmd:      # the encode: frames + packet sizes
+                stdout = json.dumps({"packets": [{"size": "1000"}, {"size": "500"}],
+                                     "streams": [{"nb_read_frames": str(self.frames)}]})
+            else:                           # the source: its size
+                stdout = json.dumps({"streams": [{"width": self.ref_size[0],
+                                                  "height": self.ref_size[1]}]})
+            return subprocess.CompletedProcess(cmd, self.probe_returncode,
+                                               stdout=stdout, stderr="")
+        if cmd[0] == ffmpeg_worker.VMAF_FFMPEG:
+            graph = cmd[cmd.index("-lavfi") + 1]
+            log_name = re.search(r"log_path=([^:]+)", graph).group(1)
+            log_path = f"{kwargs['cwd']}/{log_name}"
+            self.log_paths.append(log_path)
+            if self.vmaf_returncode == 0 and self.log != "NO_LOG":
+                with open(log_path, "w", encoding="utf-8") as f:
+                    f.write(self.log)
+            return subprocess.CompletedProcess(cmd, self.vmaf_returncode, stdout="",
+                                               stderr="vmaf stderr detail")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+
+def _vmaf_worker(tmp_path, monkeypatch, fake):
+    """Start the worker with `fake` as subprocess.run, a source clip and an encode."""
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    (videos_dir / "clip.mov").write_bytes(b"fake video")
+    (data_dir / "enc.webm").write_bytes(b"fake encode")
+    return server, base, videos_dir, data_dir
+
+
+def _vmaf(base, **overrides):
+    payload = {"distorted_file": "enc.webm", "input_video": "clip.mov",
+               "start": 3, "duration": 2, **overrides}
+    payload = {k: v for k, v in payload.items() if v is not None}
+    return requests.post(f"{base}/video/vmaf", json=payload, timeout=5)
+
+
+def test_video_vmaf_builds_fixed_command(tmp_path, monkeypatch):
+    """ffmpeg-vmaf compares the encode (1st input) with the same source segment (2nd)."""
+    fake = FakeVmafFFmpeg(frames=3, ref_size=(1920, 1080))
+    server, base, videos_dir, data_dir = _vmaf_worker(tmp_path, monkeypatch, fake)
+    try:
+        r = _vmaf(base)
+        assert r.status_code == 200
+        assert r.json() == {"success": True, "vmaf_mean": 91.5, "vmaf_min": 80.25,
+                            "vmaf_harmonic_mean": 90.75, "frames": 3,
+                            "distorted_frames": 3, "video_bytes": 1500,
+                            "width": 1920, "height": 1080}
+        # two probes with the VMAF build's ffprobe, then one VMAF run
+        assert [c[0] for c in fake.commands] == [ffmpeg_worker.VMAF_FFPROBE,
+                                                 ffmpeg_worker.VMAF_FFPROBE,
+                                                 ffmpeg_worker.VMAF_FFMPEG]
+        cmd = fake.commands[2]
+        inputs = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-i"]
+        assert inputs == [str((data_dir / "enc.webm").resolve()),
+                          str((videos_dir / "clip.mov").resolve())]
+        # -ss/-t belong to the source input (same cut as /video/encode)
+        assert cmd.index("-ss") > cmd.index("-i") and cmd.index("-ss") < len(cmd) - 1
+        assert cmd[cmd.index("-ss") + 1] == "3" and cmd[cmd.index("-t") + 1] == "2"
+        assert cmd.count("-protocol_whitelist") == 2
+        graph = cmd[cmd.index("-lavfi") + 1]
+        # frames paired by index (WebM 1 ms timestamps broke timestamp pairing)
+        assert graph.startswith("[0:v]settb=AVTB,setpts=N,scale=1920:1080:flags=bicubic,")
+        assert "[1:v]settb=AVTB,setpts=N,format=yuv420p[ref]" in graph
+        assert "[dist][ref]libvmaf=log_fmt=json:log_path=vmaf_" in graph
+        assert ":n_threads=2:shortest=1" in graph
+        assert cmd[-3:] == ["-f", "null", ffmpeg_worker.os.devnull]
+        assert fake.kwargs[2]["timeout"] == ffmpeg_worker.VIDEO_VMAF_TIMEOUT_S
+        # the JSON log is always deleted
+        assert fake.log_paths and not any(ffmpeg_worker.os.path.exists(p)
+                                          for p in fake.log_paths)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("fake_kwargs,expected_error", [
+    ({"vmaf_returncode": 1}, "FFmpeg operation failed"),      # ffmpeg fails
+    ({"log": "NO_LOG"}, "FFmpeg operation failed"),          # no log written
+    ({"log": "{broken"}, "FFmpeg operation failed"),         # unreadable log
+    ({"log": _vmaf_log(frames=2), "frames": 3}, "VMAF frame count mismatch"),
+    ({"probe_returncode": 1}, "FFmpeg operation failed"),    # probe fails
+])
+def test_video_vmaf_failures_are_errors(tmp_path, monkeypatch, fake_kwargs, expected_error):
+    """Every failure answers success=false (no score), without stderr; log deleted."""
+    fake = FakeVmafFFmpeg(**fake_kwargs)
+    server, base, _, _ = _vmaf_worker(tmp_path, monkeypatch, fake)
+    try:
+        r = _vmaf(base)
+        body = r.json()
+        assert body == {"success": False, "error": expected_error}
+        assert "vmaf stderr detail" not in r.text
+        assert not any(ffmpeg_worker.os.path.exists(p) for p in fake.log_paths)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("overrides,status", [
+    ({"distorted_file": "enc.avi"}, 400),           # not .mp4/.webm
+    ({"distorted_file": None}, 400),
+    ({"distorted_file": "../enc.webm"}, 400),       # path trick
+    ({"input_video": "../outside.mp4"}, 400),
+    ({"input_video": "notes.txt"}, 400),
+    ({"start": -1}, 400),
+    ({"start": "3"}, 400),
+    ({"duration": 0}, 400),
+    ({"duration": 31}, 400),
+    ({"duration": None}, 400),                      # duration is required
+    ({"distorted_file": "missing.webm"}, 404),
+    ({"input_video": "missing.mov"}, 404),
+])
+def test_video_vmaf_rejects_bad_input(tmp_path, monkeypatch, overrides, status):
+    """Invalid names/numbers are refused before any ffmpeg/ffprobe run."""
+    fake = FakeVmafFFmpeg()
+    server, base, _, _ = _vmaf_worker(tmp_path, monkeypatch, fake)
+    try:
+        r = _vmaf(base, **overrides)
+        assert r.status_code == status and r.json()["success"] is False
+        assert fake.commands == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_video_encode_2pass_uses_pass_timeout(encode_worker):
+    """P2 Ex 3b: each pass of a 2-pass encode may take VIDEO_ENCODE_PASS_TIMEOUT_S (300 s)."""
+    base, fake, _, _ = encode_worker
+    r = requests.post(f"{base}/video/encode", json={
+        "input_video": "clip.mov", "output_file": "out.webm", "codec": "vp9",
+        "bitrate": 1000, "duration": 2}, timeout=5)
+    assert r.status_code == 200
+    assert ffmpeg_worker.VIDEO_ENCODE_PASS_TIMEOUT_S == 300
+    assert [kw["timeout"] for kw in fake.kwargs[-2:]] == [300, 300]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffmpeg-vmaf") is None
+                    or shutil.which("ffprobe-vmaf") is None,
+                    reason="ffmpeg-vmaf is only installed in the ffmpeg image")
+def test_video_vmaf_real_ffmpeg(tmp_path, monkeypatch):
+    """Effect test: real VMAF of good and bad encodes of a 3 s lavfi clip.
+
+    The encodes are cut at 1 s for 1 s, like /video/encode does, so this
+    also checks that the source segment is frame-aligned: a misaligned
+    reference would give a low score for the good encodes too. good.webm
+    covers WebM's 1 ms timestamps: with timestamp pairing every third frame
+    was compared with the previous source frame (min VMAF fell, P2 Ex 3b).
+    """
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    try:
+        source = videos_dir / "testsrc.mp4"
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+             "-i", "testsrc2=duration=3:size=320x240:rate=24",
+             "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", str(source)],
+            check=True, timeout=60)
+        encodes = {
+            "good.mp4": ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "18"],
+            "bad.mp4": ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "51"],
+            "good.webm": ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8",
+                          "-crf", "4", "-b:v", "5M"],
+        }
+        for name, codec_args in encodes.items():
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-ss", "1", "-t", "1",
+                 "-i", str(source), *codec_args, "-pix_fmt", "yuv420p", str(data_dir / name)],
+                check=True, timeout=60)
+
+        scores = {}
+        for name in encodes:
+            r = _vmaf(base, distorted_file=name, input_video="testsrc.mp4",
+                      start=1, duration=1)
+            body = r.json()
+            assert r.status_code == 200 and body["success"] is True, body
+            assert body["frames"] == body["distorted_frames"] == 24
+            assert (body["width"], body["height"]) == (320, 240)
+            assert body["video_bytes"] > 0
+            for key in ("vmaf_mean", "vmaf_min", "vmaf_harmonic_mean"):
+                assert 0.0 <= body[key] <= 100.0
+            assert body["vmaf_min"] <= body["vmaf_harmonic_mean"] <= body["vmaf_mean"]
+            scores[name] = body
+        # aligned and nearly lossless -> high on EVERY frame; CRF 51 -> clearly lower
+        for name in ("good.mp4", "good.webm"):
+            assert scores[name]["vmaf_mean"] > 90, (name, scores[name])
+            assert scores[name]["vmaf_min"] > 80, (name, scores[name])
+        assert scores["good.mp4"]["vmaf_mean"] - scores["bad.mp4"]["vmaf_mean"] > 20
+        assert not list(data_dir.glob("vmaf_*.json"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ============================================================
+# P2 Ex 3b: AV1 1-pass VBR and explicit encoder thread budget
+# ============================================================
+
+def test_video_encode_av1_svt_bitrate_is_1pass_vbr(encode_worker):
+    """av1_svt at a bitrate: ONE run, -b:v only (VBR), preset 10, lp = thread budget.
+
+    ffmpeg 5.1's libsvtav1 has no -rc/-bitrate/2-pass; -maxrate = -b:v would
+    ask for CBR, which SVT-AV1 1.4.1 refuses in random-access mode.
+    """
+    base, fake, _, data_dir = encode_worker
+    r = _encode(base, codec="av1_svt", output_file="out.mp4", bitrate=1000, duration=2)
+    assert r.status_code == 200 and r.json() == {"success": True}
+    assert len(fake.commands) == 1                   # no pass 1
+    cmd = fake.commands[0]
+    assert cmd[cmd.index("-b:v") + 1] == "1000k"
+    assert cmd[cmd.index("-preset") + 1] == "10"
+    assert cmd[cmd.index("-svtav1-params") + 1] == "lp=2"
+    for unused in ("-rc", "-bitrate", "-pass", "-passlogfile", "-maxrate", "-minrate"):
+        assert unused not in cmd
+    assert fake.kwargs[0]["timeout"] == ffmpeg_worker.VIDEO_ENCODE_PASS_TIMEOUT_S
+    assert not list(data_dir.glob("passlog_*"))
+
+
+@pytest.mark.parametrize("codec,out_name,expected", [
+    ("vp8", "out.webm", ["-threads", "6"]),
+    ("vp9", "out.webm", ["-threads", "6"]),
+    ("av1_aom", "out.mp4", ["-threads", "6"]),
+])
+def test_video_encode_threads_option(encode_worker, monkeypatch, codec, out_name, expected):
+    """ENCODE_THREADS reaches every pass (and the CRF path) as -threads N."""
+    base, fake, _, _ = encode_worker
+    monkeypatch.setenv("ENCODE_THREADS", "6")
+    assert _encode(base, codec=codec, output_file=out_name, duration=2).status_code == 200
+    assert _encode(base, codec=codec, output_file=out_name, duration=2,
+                   bitrate=500).status_code == 200
+    for cmd in fake.commands:                         # CRF run + both passes
+        i = cmd.index("-threads")
+        assert cmd[i:i + 2] == expected
+
+
+def test_video_encode_threads_merge_into_params(encode_worker, monkeypatch):
+    """x265 pools / SVT-AV1 lp are merged into the existing -*-params value (one option)."""
+    base, fake, _, _ = encode_worker
+    monkeypatch.setenv("ENCODE_THREADS", "8")
+    _encode(base, codec="hevc", output_file="out.mp4", bitrate=1000, gop=48, duration=2)
+    _encode(base, codec="av1_svt", output_file="out.mp4", duration=2)
+    hevc_pass2, av1_crf = fake.commands[1], fake.commands[2]
+    assert hevc_pass2.count("-x265-params") == 1
+    assert hevc_pass2[hevc_pass2.index("-x265-params") + 1].endswith(
+        ":keyint=48:min-keyint=48:scenecut=0:pools=8")
+    assert av1_crf.count("-svtav1-params") == 1
+    assert av1_crf[av1_crf.index("-svtav1-params") + 1] == "lp=8"
+
+
+@pytest.mark.parametrize("value,expected", [
+    (None, 2), ("1", 1), ("8", 8), ("16", 16), ("0", 2), ("17", 2), ("x", 2), ("", 2),
+])
+def test_encode_threads_from_env(monkeypatch, value, expected):
+    """ENCODE_THREADS is an int 1..16; anything else falls back to 2 (the CPU limit)."""
+    if value is None:
+        monkeypatch.delenv("ENCODE_THREADS", raising=False)
+    else:
+        monkeypatch.setenv("ENCODE_THREADS", value)
+    assert ffmpeg_worker._encode_threads() == expected
+
+
+@pytest.mark.parametrize("content,expected", [
+    ("200000 100000\n", 2.0), ("800000 100000\n", 8.0), ("max 100000\n", None), ("junk", None),
+])
+def test_cpu_limit_from_cgroup(monkeypatch, tmp_path, content, expected):
+    """cpu.max quota/period -> CPUs; 'max' (no limit) or unreadable -> None."""
+    cpu_max = tmp_path / "cpu.max"
+    cpu_max.write_text(content)
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda path, *a, **kw: real_open(
+        cpu_max if path == "/sys/fs/cgroup/cpu.max" else path, *a, **kw))
+    assert ffmpeg_worker._cpu_limit() == expected
+
+
+def test_codecs_reports_threads_and_cpu_limit(codecs_worker_all, monkeypatch):
+    """GET /codecs also reports the encoders' thread budget and the CPU limit."""
+    base, _, _, _ = codecs_worker_all
+    monkeypatch.setenv("ENCODE_THREADS", "8")
+    monkeypatch.setattr(ffmpeg_worker, "_cpu_limit", lambda: 8.0)
+    body = _codecs(base).json()
+    assert (body["encode_threads"], body["cpu_limit"]) == (8, 8.0)
+
+
+def test_video_encode_vp9_bitrate_is_2pass_vbr(encode_worker):
+    """P2 Ex 3b: VP9 at a bitrate is 2-pass VBR (-b:v only, no -minrate/-maxrate).
+
+    -b:v = -minrate = -maxrate overshot 1000 kbps by +49 % on BBB 1080p 20 s.
+    """
+    base, fake, _, _ = encode_worker
+    r = _encode(base, codec="vp9", output_file="out.webm", bitrate=1000, duration=2)
+    assert r.status_code == 200
+    assert len(fake.commands) == 2
+    for number, cmd in enumerate(fake.commands, start=1):
+        assert cmd[cmd.index("-b:v") + 1] == "1000k"
+        assert "-minrate" not in cmd and "-maxrate" not in cmd
+        assert cmd[cmd.index("-pass") + 1] == str(number)
+        assert cmd[cmd.index("-deadline") + 1] == "good"
+        assert cmd[cmd.index("-cpu-used") + 1] == "2"

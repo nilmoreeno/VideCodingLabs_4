@@ -111,7 +111,8 @@ def test_worker_hevc_gop_goes_into_x265_params(ladder_worker):
     assert r.status_code == 200
     params = _after(fake.commands[1], "-x265-params")
     assert params.startswith("pass=2:bitrate=1000")
-    assert params.endswith(":keyint=50:min-keyint=50:scenecut=0")
+    # P2 Ex 3b: the thread pool size (pools=N) is appended after the GOP
+    assert params.endswith(":keyint=50:min-keyint=50:scenecut=0:pools=2")
     assert "-g" not in fake.commands[1]
 
 

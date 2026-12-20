@@ -653,9 +653,11 @@ class FFmpegClient:
             raise RuntimeError("FFmpeg /video/audio-tracks returned invalid data")
         return {"audio_track_count": audio_track_count, "audio_tracks": audio_tracks}
 
-    # Two passes of up to VIDEO_FFMPEG_TIMEOUT_S (90 s) each in the worker,
-    # so a 2-pass encode (bitrate set) needs a longer wait than 120 s
-    ENCODE_2PASS_HTTP_TIMEOUT_S = 2 * 90 + 30
+    # Two passes of up to VIDEO_ENCODE_PASS_TIMEOUT_S (300 s, P2 Ex 3b) each
+    # in the worker, so a 2-pass encode (bitrate set) waits for both + margin
+    ENCODE_2PASS_HTTP_TIMEOUT_S = 2 * 300 + 30
+    # /video/vmaf: two probes (60 s each) + VMAF run (300 s) in the worker
+    VMAF_HTTP_TIMEOUT_S = 2 * 60 + 300 + 30
 
     def encode_video(self, video: str, codec: str,
                      start: int = 0, duration: int = 10, bitrate: int = None,
@@ -729,6 +731,45 @@ class FFmpegClient:
             output_path.unlink(missing_ok=True)
             raise
 
+    VMAF_RESULT_KEYS = ("vmaf_mean", "vmaf_min", "vmaf_harmonic_mean")
+
+    def vmaf(self, distorted: Path, video: str, start: int, duration: int) -> Dict[str, Any]:
+        """VMAF of an encode in the shared dir against its source segment (P2 Ex 3b).
+
+        Calls the worker's fixed /video/vmaf operation. start/duration must be
+        the values the encode was made with. Returns the worker's numbers:
+        vmaf_mean, vmaf_min, vmaf_harmonic_mean (0..100), frames,
+        video_bytes (video stream only), width, height.
+
+        Raises:
+            RuntimeError: worker not configured, unreachable, failing, or an
+            answer without valid scores. There is no fallback value.
+        """
+        if not self.base_url:
+            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
+        payload = {"distorted_file": Path(distorted).name, "input_video": video,
+                   "start": start, "duration": duration}
+        try:
+            response = requests.post(f"{self.base_url}/video/vmaf", json=payload,
+                                     timeout=self.VMAF_HTTP_TIMEOUT_S)
+            result = response.json()
+        except (requests.RequestException, ValueError) as e:
+            raise RuntimeError(f"FFmpeg worker /video/vmaf unreachable: {e}") from e
+        if not isinstance(result, dict) or response.status_code != 200 \
+                or not result.get("success"):
+            error = result.get("error") if isinstance(result, dict) else None
+            raise RuntimeError(f"FFmpeg /video/vmaf failed: HTTP {response.status_code} {error}")
+        for key in self.VMAF_RESULT_KEYS:
+            value = result.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not 0 <= value <= 100:
+                raise RuntimeError(f"FFmpeg /video/vmaf returned an invalid {key}")
+        for key in ("frames", "video_bytes", "width", "height"):
+            if isinstance(result.get(key), bool) or not isinstance(result.get(key), int):
+                raise RuntimeError(f"FFmpeg /video/vmaf returned an invalid {key}")
+        return {key: result[key] for key in
+                (*self.VMAF_RESULT_KEYS, "frames", "video_bytes", "width", "height")}
+
     # The worker only offers fixed operations (Ex 10, A): the client sends
     # file names and numbers, never ffmpeg arguments.
     J2K_LEVEL_MAX = 100_000   # must match J2K_LEVEL_MAX in ffmpeg_worker.py
@@ -755,7 +796,14 @@ class FFmpegClient:
         filters = result.get("filters")
         if not isinstance(codecs, dict) or not isinstance(filters, dict):
             raise RuntimeError("FFmpeg /codecs returned invalid data")
-        return {"codecs": codecs, "filters": filters}
+        info = {"codecs": codecs, "filters": filters}
+        # P2 Ex 3b: thread budget and CPU limit of the worker, when reported
+        threads, cpu_limit = result.get("encode_threads"), result.get("cpu_limit")
+        if isinstance(threads, int) and not isinstance(threads, bool):
+            info["encode_threads"] = threads
+        if isinstance(cpu_limit, (int, float)) and not isinstance(cpu_limit, bool):
+            info["cpu_limit"] = float(cpu_limit)
+        return info
 
     def _worker_op(self, endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Call one fixed worker operation; raise RuntimeError on failure."""
