@@ -88,12 +88,13 @@ exactly the files it created, and the router returns the result.
 | HEVC    | `libx265`        | ✅        |       |
 | AV1 (aom) | `libaom-av1`   | ✅        | slow; use fast preset for dev |
 | AV1 (svt) | `libsvtav1`    | ✅        | faster than aom |
-| VMAF    | `libvmaf` / `vmaf` | ❌      | **MISSING** – open issue for Ex 2–3 |
+| VMAF    | `libvmaf`        | ✅ (`ffmpeg-vmaf` only) | added 2026-12-20, see below |
 
-> **Open issue:** `libvmaf` / `vmaf` filter is not available in the Debian ffmpeg build.
-> If exercises 2–3 need VMAF, the Dockerfile must be changed (e.g., compile ffmpeg with
-> `--enable-libvmaf` or use a different base image). For now, do not add VMAF-dependent
-> endpoints; use PSNR/SSIM via the existing `/metrics` worker operation.
+> **VMAF (resolved 2026-12-20, P2 Ex 3b):** Debian's ffmpeg (bookworm 5.1, trixie 7.1) has no
+> `libvmaf`. `Dockerfile.ffmpeg` adds a pinned, sha256-checked static BtbN build
+> (n8.1.3, `autobuild-2026-11-30-12-45`) as `/usr/local/bin/ffmpeg-vmaf` and `ffprobe-vmaf`.
+> Use them **only** for VMAF; every other operation keeps Debian's `ffmpeg`/`ffprobe` 5.1.
+> The image build fails if the binary has no `libvmaf` filter. Default model is built in.
 
 ## 4. Security and limits in place (new endpoints must respect them)
 
