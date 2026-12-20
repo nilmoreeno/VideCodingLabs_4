@@ -122,6 +122,74 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 - Note: AV1 encoding is slow on CPU; 2-pass CBR takes ~60-70s for 20s clip with libsvtav1
 
 ---
+## Exercise 3b (P2 Ex 3 fix: real VMAF, measured Codec Wars)
+
+Agent: **Claude Code** (Opus 5.5), 2026-12-20/21. Fixes the Exercise 3 delivery above (no
+VMAF, silent `except Exception: pass`, estimated numbers presented as results).
+
+**Prompt(s):**
+> Task: fix Exercise 3 (Codec Wars). It currently reports no real VMAF. libvmaf is missing from the FFmpeg container, /encode-compare swallows the failure with `except Exception: pass`, and docs/exercise3_codec_table.md, the chart and generate_chart.py contain hard-coded "estimated" numbers that were never measured (see the ex03 OpenCode log around line 1127).
+>
+> Lab requirement: "Encode BBB (20 s) with the 4 codecs at the same bitrate. Measure encoding time, file size and quality with VMAF (FFmpeg libvmaf). Table + chart."
+>
+> Plan first, then wait for my approval:
+> 1. Check the FFmpeg container: `ffmpeg -filters | grep vmaf` and the build config. Propose the smallest Dockerfile change that gives libvmaf (e.g. a static FFmpeg build that includes it, or a distro package that is built with it). Show me the Dockerfile diff and wait for my explicit OK before changing it.
+> 2. VMAF measurement: reuse the existing worker/client pattern. Compare the distorted encode against the original source clip (same 20 s segment, same resolution and fps, scaled if needed, frame-aligned), using the default VMAF model. Return the mean VMAF (and min/harmonic mean if cheap). Remove the silent `except Exception: pass`. Failures must be raised and reported.
+> 3. Codec Wars run: VP8, VP9, H.265 and AV1 (plus H.264 as a reference, now that it exists) at the same target bitrate, on BBB 20 s, using the existing 2-pass CBR options. Record encoding time, file size, achieved bitrate and VMAF. Note the presets used, because they strongly affect time, especially for AV1.
+> 4. Results: save the raw measurements to a JSON/CSV in docs/, and make generate_chart.py read that file instead of hard-coded values. Regenerate the table and the chart from the real data.
+> 5. Remove or clearly replace all the estimated numbers. Record the problem honestly in docs/agent_incidents.md: what OpenCode delivered, how it was found and what was fixed. This is evidence for Exercise 9.
+> 6. Do NOT write the trade-off analysis ("when is AV1 worth it?"). The lab requires it to be written by us without AI. Leave a clearly marked empty section for it.
+> 7. Tests: unit tests for the VMAF parsing and the error path (no silent pass), an API test for the endpoint, and one effect test on a short lavfi clip that checks a VMAF value is actually produced. Run the full suite.
+> 8. Update PROMPTS.md. The log of this session will be docs/agent_logs/ex03b_vmaf_fix_claudecode_log.md, which I will export myself. List the changed files and propose commits (Dockerfile change separately from the code changes). Wait for my OK before committing.
+
+> Approved: pinned BtbN static FFmpeg with libvmaf in Dockerfile.ffmpeg, native 1080p, 1000 kbps, 300 s per-pass cap, development on a 2-3 s segment.
+>
+> Conditions:
+> 1. After swapping FFmpeg, run the full test suite (Ex 1-4) before touching any Ex 3 code, and report the result. ffprobe must come from the same build.
+> 2. AV1: tell me which encoder (SVT-AV1 or libaom) and preset each codec uses, and keep them in the results file. If an AV1 2-pass encode would exceed 300 s, stop and ask me instead of silently switching the encoder or preset.
+> 3. Run the final 20 s measurement as a one-off script or command in the container, not new API job infrastructure, and save the raw output (JSON/CSV) in docs/.
+> 4. Dockerfile change in its own commit, separate from the code and results commits.
+
+> btw/ is there any way to speed it up without ommiting anything important?
+
+> 1. First verify, don't guess: which SVT-AV1 version is in the new ffmpeg-vmaf build (ffmpeg -h encoder=libsvtav1 / the encoder banner)? Does it support 2-pass with the rate control we use? Check the actual docs or source, and tell me what they say.
+> 2. Yes, test the thread-cap fix on a 1 s clip with a hard timeout (60 s), monitoring the PID count.
+> 3. If CBR 2-pass is not supported: use SVT-AV1's VBR mode (2-pass if supported, otherwise 1-pass) at the same 1000 kbps target. Record the rate-control mode of every codec in the results file and explain the AV1 difference in the doc. Then ask me before the final run. Do not change the preset.
+> 4. Final 20 s run: yes, use a temporary 8-CPU compose override (not committed, or committed as a separate clearly named file). Every encoder gets the same thread budget (8): lp=8 for SVT-AV1, matching -threads for the others where applicable. Record the CPU limit and per-codec thread settings in the results file.
+> 5. Report the achieved bitrate per codec. If any codec misses 1000 kbps by more than ±10%, flag it, because then the VMAF comparison is not at "the same bitrate".
+> 6. Log the AV1 hang (PID exhaustion, container restart) and the fact that the old AV1 options had never been run in docs/agent_incidents.md.
+
+> Yes, start the final 20 s run on the 8-CPU override as described. Conditions:
+> 1. After the run, restore the 2-CPU setup and confirm it.
+> 2. VP8: if it is still more than ±10% off the 1000 kbps target on 20 s, do not write the docs yet. Stop, show me the numbers and propose a VP8-only fix (e.g. tighter rate control options), then re-run VP8 only, with the same settings otherwise.
+> 3. Re-run all 13 real-ffmpeg tests in the ffmpeg container after the final code change and report the result.
+> 4. Results and table: compare by video-stream size and bitrate (because of the Vorbis audio issue). Record the rate-control mode, preset, encoder version, CPU and thread budget per codec. Note in the doc that AV1 is 1-pass VBR while the others are 2-pass, and why.
+> 5. Then do step 4 (chart from JSON, table, docs, incidents, PROMPTS), leave the "When is AV1 worth it?" analysis section empty for us, list the changed files and propose the commits. Do not commit until I say so.
+
+> Yes, option A: pids_limit 2048 in the override, re-run
+
+> Yes, test (a) and (b), apply the winner, re-run VP9
+
+(Several "ok, wait for the results" messages while the VP9 test ran are not repeated here.)
+
+**Agent log:**
+- [Full Claude Code conversation for exercise 3b](docs/agent_logs/ex03b_vmaf_fix_claudecode_log.md) (exported by the user with /export)
+
+**Verification:**
+- libvmaf: `ffmpeg-vmaf -filters` lists `libvmaf`; the image build fails if it does not (sha256-pinned BtbN n8.1.3). Debian bookworm (5.1) and trixie (7.1) ffmpeg checked: no libvmaf.
+- Test suite right after the Dockerfile change (before any Ex 3 code): 762 passed, 12 skipped (same as the baseline); the 12 real-ffmpeg tests passed in the new image.
+- Final suite on the final code: 836 passed, 13 skipped, coverage 93 % (`docker compose run --rm --no-deps api pytest --cov=app --cov=services`; the 13 skipped are the real-ffmpeg tests). All 13 real-ffmpeg tests passed in the ffmpeg image (2 CPUs, 512 PIDs) after the final code change.
+- Effect test `test_video_vmaf_real_ffmpeg`: good MP4/WebM encodes > 90 VMAF (min > 80), CRF 51 clearly lower; it fails with the old timestamp pairing (good.webm mean 82.9 / min 45.7).
+- Measured results: docs/evidence_ex03/ (raw full-run response, VP9 re-run, final JSON, resource log, encoder versions, VP9 candidates); table and chart generated from codec_wars_final.json; chart looked at.
+- Worker restored to 2 CPUs / 2 threads / 512 PIDs after each 8-CPU run (checked with `docker inspect` and GET /codecs).
+
+**Manual fixes / decisions (user):**
+- Dockerfile approach (pinned static FFmpeg for VMAF only), 1080p, 1000 kbps, 300 s per pass.
+- AV1: 1-pass VBR (no 2-pass/CBR in ffmpeg 5.1 libsvtav1 + SVT-AV1 1.4.1), preset unchanged.
+- 8-CPU / 8-thread override for the final run; pids_limit 2048 (option A) after the SVT-AV1 hang.
+- VP9: 2-pass VBR after the +49 % overshoot ((a) -bufsize had no effect, (b) -b:v only: −2.8 %).
+
+---
 ## Exercise 4 (P2 Ex 4: Encoding ladder)
 
 Agent: **Claude Code** (Opus 5.5). OpenCode crashed at the start of this exercise and left

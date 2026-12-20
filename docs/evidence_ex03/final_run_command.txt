@@ -1,0 +1,4 @@
+start 2026-12-20T23:23:19Z
+curl.exe -s -X POST "http://127.0.0.1:8000/video/encode-compare?video=big_buck_bunny_1080p_h264.mov&start=0&duration=20&bitrate=1000"
+HTTP 200 total 236.550593s
+end 2026-12-20T23:27:15Z

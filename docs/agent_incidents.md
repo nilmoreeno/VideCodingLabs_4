@@ -217,3 +217,89 @@ feat(p2-ex3): Codec Wars - VP8, VP9, HEVC, AV1 comparison at same bitrate
 
 ### Files changed
 See the list in PROMPTS.md, Exercise 4.
+
+## Exercise 3b (P2 Ex 3 fix): real VMAF, measured Codec Wars - Claude Code
+
+**Date:** 2026-12-20/21
+**Agent:** Claude Code (Opus 5.5)
+**Commits:** 2fd0236 (Dockerfile, libvmaf), 7bec904 (code + tests), and the docs commit that adds this entry (results, table, chart, docs)
+
+### What OpenCode delivered in Exercise 3 (commit 82f39f1)
+1. **Numbers that were never measured, presented as results.** `docs/generate_chart.py`
+   had a hard-coded `SAMPLE_DATA` (times, sizes, bitrates, PSNR, SSIM); the table and the
+   chart were made from it. The ex03 log says the values "are estimated based on typical
+   encoder performance"; the published table dropped that note and showed them as results.
+2. **No VMAF at all** (libvmaf missing); PSNR/SSIM were computed against an x264 CRF 23
+   re-encode at 1280x720, not against the source, and every metric failure was swallowed by
+   `except Exception: pass` (scores silently null).
+3. **The AV1 options had never worked or been run.** `-rc cbr -bitrate N -pass 1/2` are not
+   options of ffmpeg 5.1's libsvtav1 (ffmpeg: "rc ... has not been used for any stream"),
+   and the wrapper has no 2-pass, so SVT-AV1 ran CRF 35 (its own log: `BRC mode: CRF / 35`)
+   with no bitrate target. On this 16-core host it also hung (see below). PROMPTS.md still
+   said "2-pass CBR takes ~60-70s for 20s clip with libsvtav1": not a measurement.
+4. No tests for `POST /video/encode-compare` ("New tests would be added").
+
+### How it was found
+During Exercise 4 (Claude Code), recorded there as "found, not fixed" #1/#2; confirmed by
+the ex03 OpenCode log. Fixed in this task at the user's request.
+
+### What was fixed
+- `Dockerfile.ffmpeg`: pinned, sha256-checked static FFmpeg n8.1.3 (BtbN) with libvmaf,
+  as `ffmpeg-vmaf`/`ffprobe-vmaf`, for VMAF only (Debian bookworm/trixie ffmpeg have none).
+- Worker `/video/vmaf` (`parse_vmaf_log`, frame-count check, every failure is an error),
+  client `vmaf()`, `encode-compare` rewritten: H.264 added, VMAF mean/min/harmonic mean,
+  preset/rate control/threads per codec, video-stream bitrate, ±10 % flag, 502 on any
+  failure (no `except: pass`), estimated numbers and PSNR/SSIM removed.
+- AV1 at a bitrate: 1-pass VBR (`-b:v`), preset 10 kept. VP9 at a bitrate: 2-pass VBR.
+- Explicit encoder thread budget `ENCODE_THREADS` (x264/libvpx/libaom `-threads`, x265
+  `pools`, SVT-AV1 `lp`), 2-pass per-pass timeout 90 → 300 s (approved).
+- Measured results in `docs/evidence_ex03/`, table and chart generated from them only.
+
+### Iterations needed
+1. Dockerfile + verification (libvmaf smoke test, full suite unchanged: 762 passed).
+2. VMAF operation, client, router, tests.
+3. 3 s dev run: AV1 hung (below). Diagnosis, thread cap, AV1 1-pass VBR.
+4. 3 s dev run: VP8/VP9 per-frame VMAF 0 → timestamp-pairing bug (below), fixed.
+5. Final run 1 (8 CPUs, lp=8, 512 PIDs): AV1 hung again → PID limit 2048 (option A).
+6. Final run 2: VP9 +49 % over target → VP9 candidates tested, VBR chosen, VP9 re-run.
+
+### AV1 hang (PID exhaustion)
+- 3 s dev run: SVT-AV1 pass 1 ran into the 300 s timeout. The container showed 512/512 PIDs
+  and could not fork (`sh: Cannot fork`); a diagnostic `timeout 60` inside it did not help.
+  **The ffmpeg container had to be restarted** (`docker compose restart ffmpeg`).
+- Cause (measured): SVT-AV1 1.4.1 sizes its thread pools from the 16 host cores, not from
+  the 2-CPU limit; with `lp=N` the PID peak is lp=1 53, lp=2 245, lp=4 494, lp=8 1176.
+- Final run 1 with `lp=8` under the 512-PID limit hung again until the 300 s timeout
+  (evidence: `evidence_ex03/failed_run1_lp8_*`); the run was repeated with `pids_limit 2048`
+  (PID peak 1190).
+
+### Bugs introduced by the agent (Claude Code)
+1. **VMAF frame pairing by timestamp.** WebM stores 1 ms timestamps, so every third frame at
+   24 fps was compared with the previous source frame (VP9 3 s: per-frame VMAF falling to 0,
+   mean 78.4 instead of 94.5). Found in the 3 s dev run before any result was saved; fixed by
+   pairing by frame index; the effect test now has a WebM case that fails with the old code.
+2. **Wrong conclusion from a PID test.** The 1 s thread-cap test sampled PIDs once per second;
+   the encode took < 1 s, so it reported a peak of 7 and I treated `lp` as harmless. The real
+   peak at lp=2 is ~245; lp=8 then hung in final run 1 (~9 minutes lost).
+3. **Wrong claim about the WebM audio.** I said the ~1 Mbps Vorbis came from the 5.1 source.
+   VP9's audio dropped to ~120 kbps when `-minrate/-maxrate` were removed, so the likely cause
+   is those global options applying to the audio too. Corrected in the docs.
+4. Test mistakes caught by the tests: an h264 case on a fixture without h264; a CBR check
+   that matched the word "CBR" in VP9's note.
+5. `docker compose run api` re-created the ffmpeg dependency from the base file (2 CPUs)
+   before the VP9 re-run; the script's budget check refused to measure. Re-run with `--no-deps`.
+
+### Changes outside Exercise 3 (same worker code paths)
+- `/video/encode` and the ladder: explicit thread budget for every codec; AV1 with a bitrate is
+  1-pass VBR, VP9 with a bitrate is 2-pass VBR; 300 s per pass. One Ex 4 test assertion changed
+  (`pools=2` now follows the GOP in `-x265-params`).
+- `GET /video/codecs`: VMAF filters detected in `ffmpeg-vmaf` (libvmaf now `true`); the worker's
+  `/codecs` also reports `encode_threads` and `cpu_limit`.
+
+### Found, not fixed
+1. VP8 WebM outputs carry ~1 Mbps Vorbis audio (likely `-minrate/-maxrate` without `:v`).
+2. With the normal limits, one AV1 encode at lp=2 uses ~245 of 512 PIDs: two concurrent AV1
+   jobs (`/video/encode`, ladder) would hit the limit.
+3. `av1_aom` 2-pass options (`-minrate = -maxrate`) were not run in this task either.
+4. Still open from Ex 4: x265 2-pass log `x265_2pass.log` in /data (#4); router
+   `_ENCODE_CODEC_DESC` (CRF mode text, #5).

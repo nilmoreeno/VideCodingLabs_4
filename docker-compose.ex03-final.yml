@@ -1,0 +1,19 @@
+# P2 Ex 3b - TEMPORARY override for the one final Codec Wars measurement only.
+# Not used by default: it applies only when passed explicitly, e.g.
+#   docker compose -f docker-compose.yml -f docker-compose.ex03-final.yml up -d ffmpeg
+# and is undone with `docker compose up -d --force-recreate ffmpeg` (base file only).
+#
+# The worker normally has 2 CPUs and every encoder gets 2 threads
+# (ENCODE_THREADS default). For the final 20 s run the user approved 8 CPUs
+# with the same 8-thread budget for every encoder (-threads 8, x265
+# pools=8, SVT-AV1 lp=8). Both values are recorded in the results file.
+#
+# pids_limit 2048 (approved): SVT-AV1 1.4.1's lp is not a thread count;
+# measured PID peaks (2 s of 1080p): lp=1 53, lp=2 245, lp=4 494, lp=8 1176.
+# With the base limit of 512, lp=8 hung until the 300 s timeout (run 1).
+services:
+  ffmpeg:
+    cpus: 8.0
+    pids_limit: 2048
+    environment:
+      - ENCODE_THREADS=8

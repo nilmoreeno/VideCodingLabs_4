@@ -1,0 +1,21 @@
+{
+  "measured_at": "2026-12-20T23:38:10Z",
+  "result": {
+    "codec": "vp9",
+    "encoder": "libvpx-vp9",
+    "preset": "-deadline good -cpu-used 2",
+    "rate_control": "2-pass VBR: -b:v = target (CBR overshot by +49 % on BBB 20 s)",
+    "threads": "-threads 8",
+    "container": "webm",
+    "encoding_time_s": 91.6,
+    "output_size_bytes": 2736185,
+    "video_bytes": 2429351,
+    "video_bitrate_kbps": 971.7,
+    "bitrate_deviation_pct": -2.8,
+    "bitrate_off_target": false,
+    "vmaf_mean": 90.01,
+    "vmaf_min": 78.62,
+    "vmaf_harmonic_mean": 89.87,
+    "frames": 480
+  }
+}
