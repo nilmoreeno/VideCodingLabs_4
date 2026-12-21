@@ -1,6 +1,6 @@
 # Agent Incidents Log
 
-## Exercise 2 (P2 Ex 1): GET /codecs
+## Exercise 1b (P2 Ex 1): GET /codecs
 
 **Date:** 2026-12-19
 **Commit:** (pending)
