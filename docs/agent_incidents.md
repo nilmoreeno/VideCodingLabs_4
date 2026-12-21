@@ -209,6 +209,10 @@ feat(p2-ex3): Codec Wars - VP8, VP9, HEVC, AV1 comparison at same bitrate
 6. PROMPTS.md: the agent-log links for Exercises 1, 2 and 3 point to files that do not exist
    (`ex01_improved_setup_…`, `ex02_codecs_…`, `ex03_transcode_…`); the Ex 2 prompt is headed
    "Exercise 1" and "Exercise 2" appears twice.
+   *Links fixed later (hand-in check, 2026-12-21):* the two existing logs were renamed to
+   `ex01_improved_setup_opencode_log.md` and `ex02_codecs_encode_opencode_log.md` (one session holds
+   both the /codecs and the transcoding task) and the three links now point to them. The duplicate
+   "Exercise 2" headings are still there.
 7. AI_CONTEXT.md's endpoint list does not mention `/video/codecs`, `/video/encode`,
    `/video/encode-compare`; README's P2 status table is empty; every incident entry says
    "Commit: (pending)".

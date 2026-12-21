@@ -28,7 +28,7 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 > Then STOP: the first real task comes in a separate prompt.
 
 **Agent log:**
-- [Full agent conversation for exercise 1](docs/agent_logs/ex01_improved_setup_opencode_log.md)
+- [Full agent conversation for exercise 1](docs/agent_logs/ex01_improved_setup_opencode_log.md) (the same session also holds the P2 documentation reset before it)
 
 **Verification:**
 - Encoder check: `libvpx` ✅, `libvpx-vp9` ✅, `libx265` ✅, `libaom-av1` ✅, `libsvtav1` ✅, `libvmaf` ❌ (recorded as open issue in AI_CONTEXT.md §3.1)
@@ -49,7 +49,7 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 > Implement GET /codecs reporting which target codecs (VP8, VP9, H.265, AV1) and VMAF the worker supports, through a fixed worker operation. Exercises 2 and 3 build on it. Follow AI_CONTEXT.md fully: tests, live check with curl.exe, evidence in docs/, PROMPTS.md, incident log, list of changed files, proposed commit "feat(p2-ex1): GET /codecs (first task with the improved setup)". Keep it under about 10 minutes.
 
 **Agent log:**
-- [Full agent conversation for exercise 2](docs/agent_logs/ex02_codecs_opencode_log.md)
+- [Full agent conversation for GET /codecs](docs/agent_logs/ex02_codecs_encode_opencode_log.md) (first part of the log; the transcoding task below follows in the same session)
 
 **Verification:**
 - GET /video/codecs returns: `{"codecs":{"vp8":true,"vp9":true,"hevc":true,"av1_aom":true,"av1_svt":true},"filters":{"vmaf":false,"libvmaf":false}}`
@@ -69,7 +69,7 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 > Exercise 2: implement an endpoint to convert any input video into VP8, VP9, H.265 (HEVC), and AV1 through the worker (reusing the GET /video/codecs capability checks and keeping libvmaf missing documented without changing Dockerfile unless needed). Include tests, live check with curl.exe, evidence in docs/, PROMPTS.md, docs/agent_incidents.md, list of changed files, and propose a commit.
 
 **Agent log:**
-- [Full agent conversation for exercise 3](docs/agent_logs/ex03_transcode_opencode_log.md)
+- [Full agent conversation for exercise 2](docs/agent_logs/ex02_codecs_encode_opencode_log.md) (second part of the log, from the "Exercise 2: implement an endpoint to convert..." prompt)
 
 **Verification:**
 - POST /video/encode accepts codec parameter (vp8, vp9, hevc, av1_aom, av1_svt)
