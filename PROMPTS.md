@@ -42,7 +42,7 @@ This lab continues from S2. We use **opencode** as the AI coding agent. The prom
 
 ---
 
-## Exercise 2
+## Exercise 1b (P2 Ex 1: first real task, GET /codecs)
 
 **Prompt(s):**
 > Exercise 1, first real task:

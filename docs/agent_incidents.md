@@ -212,7 +212,8 @@ feat(p2-ex3): Codec Wars - VP8, VP9, HEVC, AV1 comparison at same bitrate
    *Links fixed later (hand-in check, 2026-12-21):* the two existing logs were renamed to
    `ex01_improved_setup_opencode_log.md` and `ex02_codecs_encode_opencode_log.md` (one session holds
    both the /codecs and the transcoding task) and the three links now point to them. The duplicate
-   "Exercise 2" headings are still there.
+   "Exercise 2" heading for the /codecs task was then renamed to "Exercise 1b (P2 Ex 1: first real
+   task, GET /codecs)".
 7. AI_CONTEXT.md's endpoint list does not mention `/video/codecs`, `/video/encode`,
    `/video/encode-compare`; README's P2 status table is empty; every incident entry says
    "Commit: (pending)".
