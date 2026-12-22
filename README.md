@@ -14,6 +14,8 @@ docker compose up --build -d
 # http://localhost:8000/docs
 
 # Run the test suite inside the API container
+# (last run 2026-12-22: 922 passed, 15 skipped, coverage 91.8 %; the 15 skipped need real
+#  ffmpeg and pass in the ffmpeg image: 334 passed, see PROMPTS.md "Hand-in check and fixes")
 docker compose run --rm api pytest --cov=app --cov=services -v
 
 # Stop everything
@@ -58,8 +60,8 @@ What the agents got wrong: [docs/agent_incidents.md](docs/agent_incidents.md).
 | 2 | Codec converter (VP8/VP9/H.265/AV1) | `POST /video/encode` | [PROMPTS.md, Ex 2](PROMPTS.md), [incidents](docs/agent_incidents.md), [log](docs/agent_logs/ex02_codecs_encode_opencode_log.md) | ✅ Done |
 | 3 | Codec Wars (VMAF) | `POST /video/encode-compare` | [comparison](docs/exercise3_codec_comparison.md), [table](docs/exercise3_codec_table.md), [chart](docs/exercise3_codec_chart.png), [raw data](docs/evidence_ex03/) | 🟡 Trade-off analysis to be written by the team |
 | 4 | Encoding ladder | `POST /video/ladder` | [ladder + justification](docs/exercise4_ladder.md), [evidence](docs/evidence_ex04/) | 🟡 Justification draft, to be reviewed by the team |
-| 5 | HLS + web player | `POST /video/hls-package`, `/static/player.html` | [HLS doc](docs/exercise5_hls.md), [evidence](docs/evidence_ex05/) | 🟡 Player GIF/video missing |
-| 6 | GUI | `GET /gui`, `POST /video/upload`, `/video/job/*`, `GET /video/jobs` | [PROMPTS.md, Ex 6](PROMPTS.md), [log](docs/agent_logs/ex06_gui_opencode_log.md) | 🟡 Upload fix, live check and demo pending |
+| 5 | HLS + web player | `POST /video/hls-package`, `/static/player.html` | [HLS doc](docs/exercise5_hls.md), [evidence](docs/evidence_ex05/) (1080p, 4 rungs, stereo) | 🟡 Doc DRAFT to review; player GIF/video missing |
+| 6 | GUI | `GET /gui`, `POST /video/upload`, `/video/job/*`, `GET /video/jobs` | [GUI doc](docs/exercise6_gui.md), [live check](docs/evidence_ex06/live_check.txt), [PROMPTS.md, Ex 6](PROMPTS.md), [log](docs/agent_logs/ex06_gui_opencode_log.md) | 🟡 Works end to end; demo GIF/video missing |
 | 7 |  |  |  | ⬜ Todo |
 | 8 |  |  |  | ⬜ Todo |
 | 9 |  |  |  | ⬜ Todo |

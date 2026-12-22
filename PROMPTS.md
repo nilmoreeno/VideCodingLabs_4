@@ -391,15 +391,65 @@ separate commits.
 > Item 15 (the .yuv files in history): leave them, and don't rewrite history.
 > Do not write the Ex 3 analysis, the Ex 4 justification review or any reflection: those are ours.
 
+> Go ahead with step 3 as proposed, 200 MB limit. Two additions:
+> 1. Name collisions: since lookup checks /videos first, then /uploads, an upload with the same name as an existing video would be silently shadowed. Refuse an upload whose name already exists in either folder (409 with a clear message), or give it a unique name and return it. Pick one, tell me which, and test it.
+> 2. Reject uploads that are not real videos: if there is existing validation (extension / ffprobe), reuse it, and delete the file if it fails. Add a test.
+> Show me the diff before committing.
+
+> Yes, commit with that message.
+>
+> Then add two fixes before step 4, one commit each:
+> A. GUI playback (static/gui.html:805): the GUI must be able to play the result of a single-codec encode, a ladder rendition and the HLS package. Serve results through a safe, read-only route (or static mount) that only exposes the outputs/ and uploads/ folders, with no path traversal and no directory listing. Reuse whatever the Ex 5 player already uses to serve HLS if possible. Add tests for allowed files, traversal attempts and missing files.
+> B. Job errors: store and return only a generic error message and code in GET /video/job/{id}. Log the full exception server-side only. Add a test that a failing job response contains no exception text or paths.
+>
+> Then continue with step 4 as agreed.
+
+> Yes, commit with that message, then do fix B.
+>
+> After B, fix the XSS in its own commit, both ways:
+> 1. In gui.html, never put job.video, job.error or any server/user value into innerHTML. Build the job list with textContent / createElement (or a single escaping helper used everywhere). Check the whole file for other innerHTML uses with dynamic data, not just line 625.
+> 2. Tighten the upload name rules at the API: allow only letters, digits, dot, dash and underscore, with a single extension from the allowed video list. Reject anything else with 400. Add tests for names containing < > " ' and spaces.
+> Then continue with step 4.
+
+> Yes, commit with that message.
+>
+> I'm short on time, so change the plan from here:
+> 1. Skip the x265 per-job stats fix. Leave it as a known limitation in docs/agent_incidents.md (only matters with concurrent HEVC jobs). Same for av1_aom.
+> 2. Do the AV1 description text fix.
+> 3. Step 5: regenerate the ladder + HLS from the 1080p source and fix the wrong claims in exercise5_hls.md. Keep it short.
+> 4. Step 6: a quick live check that the GUI works end to end (upload, single codec, ladder, progress, playback of all three kinds). Save just the key outputs in docs/evidence_ex06/. Tell me the exact URLs to open in my browser to verify and record the demos.
+> 5. Step 7: only a short docs/exercise6_gui.md (how to run, features, limits). Skip the Ex 2 note.
+> 6. Step 8: final full suite, numbers in PROMPTS.md and README.
+> One commit per step, as before. No more extra checks unless something fails.
+
+(Short approvals in between, e.g. "Yes, commit and do the VP8 fix", are not repeated here.)
+
+**Commits:** 956cdf5 (docs fixes), 8b982db (uploads in `./uploads`), 7e653e6 (read-only `/outputs`,
+`/uploads` + GUI playback), 82545a8 (generic job errors), 5b62906 (XSS + strict upload names),
+502a242 (ladder stereo), f47da0e (VP8 `:v` rate options), a14981f (AV1 text + known limitations),
+7b763b2 (Ex 5 evidence from 1080p), facb5df (Ex 6 live check), 478353d (exercise6_gui.md).
+
 **Agent log:**
 - [Full Claude Code conversation for the hand-in check and fixes](docs/agent_logs/ex06b_handin_fixes_claudecode_log.md) (to be exported by us with `/export`)
 
 **Verification:**
-- _Filled in at the end of the fixes (step 8)._
+- Baseline before any change (step 2): 854 passed, 13 skipped, 91 % coverage; real-ffmpeg 328 passed.
+- **Final (2026-12-22, at 478353d):** `docker compose run --rm api pytest --cov=app --cov=services --cov-fail-under=70`
+  → **922 passed, 15 skipped, 0 failed, coverage 91.82 %**. Real-ffmpeg tests in the ffmpeg image
+  (`tests/test_video_worker.py`, `tests/test_ladder.py`, compose mount check) → **334 passed, 0 failed**.
+- New tests were checked to fail against the old code (upload `:ro` mount, stereo `6 == 2`, VP8 audio 992 kbps).
+- Live checks with `curl.exe`: GUI flow in [evidence_ex06/live_check.txt](docs/evidence_ex06/live_check.txt),
+  Ex 5 ladder + HLS from 1080p in [docs/evidence_ex05/](docs/evidence_ex05/), VP8 audio in
+  [evidence_ex03/vp8_audio_fix_check.txt](docs/evidence_ex03/vp8_audio_fix_check.txt).
 
 **Manual fixes / decisions (user):**
 - The empty Ex 4 OpenCode file is deleted, not restored; "crash" replaced by "session stopped (cause unknown)".
 - The S1 `.yuv` files stay in the git history (no history rewrite).
+- Upload name collisions: refuse with 409 (agent's choice, accepted). Upload limit 200 MB.
+- Ex 3 is not re-measured: the VP8 fix leaves the VP8 video stream byte-identical (checked).
+- Not fixed, documented as known limitations: x265 shared 2-pass stats file, av1_aom 2-pass,
+  two concurrent AV1 jobs. The short Ex 2 evidence note was dropped (time).
+- Old pytest jobs removed from `/data/jobs.json` before the demo recording.
 
 ---
 

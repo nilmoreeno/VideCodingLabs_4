@@ -457,3 +457,28 @@ Wrong claims in this entry and in PROMPTS.md, checked against the code and `ex06
    with blocking file I/O, and the 20 MB body limit is too small for a real video.
 
 Fixes are tracked in PROMPTS.md, "Hand-in check and fixes (Ex 1-6)".
+
+---
+
+## Hand-in check and fixes (Ex 1-6) - Claude Code, 2026-12-22
+
+**Commits:** 956cdf5, 8b982db, 7e653e6, 82545a8, 5b62906, 502a242, f47da0e, a14981f, 7b763b2,
+facb5df, 478353d, plus the final docs commit. One commit per step, each diff shown and approved first.
+**Iterations:** the plan changed once on purpose (user short on time: x265 stats file and the Ex 2
+note dropped). Every step passed its tests on the first full run after the agent's own fixes.
+
+**Bugs / mistakes by the agent (all caught before a commit):**
+1. GUI job tests wrote into the real `./outputs` and `/data/jobs.json` (leftover `job_job_*` folders,
+   jobs with "MagicMock" errors). Fixed with per-test isolation in `tests/conftest.py`; leftovers removed.
+2. The first "does the new test fail on the old code?" check for the stereo fix put the old
+   `ffmpeg_worker.py` on `PYTHONPATH`, but pytest imported the repo's new copy first, so the test
+   "passed" and proved nothing. Found by printing `ffmpeg_worker.__file__`; redone on a scratch copy.
+3. The XSS static test first flagged a CSS selector (`[onclick=...]`) as a false positive; regex narrowed.
+4. A `docker compose run -v ...:ro` override did not replace the compose mount, so the first `:ro`
+   check was inconclusive; redone with an override file.
+5. Git Bash rewrote `/data/...` paths in docker commands (fixed with `MSYS_NO_PATHCONV=1`).
+6. The agent's first context summary held only shortened copies of the user's later prompts; the
+   verbatim text for PROMPTS.md was taken from the session transcript instead.
+
+**Wrong claims:** none known in this session. Effects were checked live (upload, playback, HLS stereo,
+VP8 audio) and the Ex 3 VP8 numbers were shown to be unaffected (same video MD5) instead of assumed.
