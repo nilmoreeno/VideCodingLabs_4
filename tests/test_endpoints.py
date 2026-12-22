@@ -3088,3 +3088,51 @@ def test_job_store_never_keeps_exception_text(tmp_path):
     loaded = JobManager(storage_path=str(store)).get_job("job_legacy")
     assert loaded.error_code == "job_failed"
     _assert_no_details(json.dumps(loaded.to_dict()))
+
+
+# ============================================================
+# P2 Ex 6: upload names safe for the GUI (no HTML/script characters)
+# ============================================================
+
+@pytest.mark.parametrize("name", [
+    "a<b.mp4", "a>b.mp4", 'a"b.mp4', "a'b.mp4", "my video.mp4",
+    '"><img src=x onerror=alert(1)>.mp4', "<script>.mov",
+    "x.y.mp4", ".hidden.mp4", "clip.mp4.mp4", "clip.", "clip.txt", "clip",
+    "caf\u00e9.mp4", "a;b.mp4", "a&b.mp4", "a%2fb.mp4", "a" * 201 + ".mp4",
+])
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_upload_rejects_unsafe_names(mock_get_client, upload_dirs, name):
+    """Only letters, digits, - and _ plus one video extension: everything else is 400."""
+    _, uploads_dir = upload_dirs
+    response = client.post("/video/upload", files={"file": (name, io.BytesIO(b"x"), "video/mp4")})
+    assert response.status_code == 400
+    assert "letters, digits" in response.json()["detail"]
+    assert "<" not in response.text and "onerror" not in response.text   # name not echoed
+    assert _upload_files(uploads_dir) == []
+    mock_get_client.return_value.probe_video.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["bbb_20s.mp4", "My-Clip_01.MOV", "a.webm", "x" * 200 + ".m4v"])
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_upload_accepts_safe_names(mock_get_client, upload_dirs, name):
+    """Plain names in the allowed alphabet are accepted (extension in any case)."""
+    _, uploads_dir = upload_dirs
+    mock_get_client.return_value.probe_video.return_value = INFO_PROBE
+    response = client.post("/video/upload", files={"file": (name, io.BytesIO(b"x"), "video/mp4")})
+    assert response.status_code == 200
+    assert (uploads_dir / name).is_file()
+
+
+@pytest.mark.parametrize("page", ["gui.html", "player.html"])
+def test_pages_never_build_html_from_data(page):
+    """Static check: no innerHTML/outerHTML/insertAdjacentHTML built from a template
+    with ${...}, and no inline onclick handlers built from data. Job fields, file
+    names and server messages must go through textContent (P2 Ex 6 XSS fix)."""
+    import re
+    from pathlib import Path
+    html = (Path(__file__).resolve().parent.parent / "static" / page).read_text(encoding="utf-8")
+    assert not re.search(r"(innerHTML|outerHTML)\s*\+?=\s*`[^`]*\$\{", html)
+    assert not re.search(r"(innerHTML|outerHTML)\s*\+?=\s*[^;`'\"]*\.map\(", html)
+    assert "insertAdjacentHTML" not in html and "document.write" not in html
+    # inline handlers built from data (a CSS selector such as .tab[onclick="..."] is not HTML)
+    assert not re.search(r"(?<!\[)onclick=\"[^\"]*\$\{", html)

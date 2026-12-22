@@ -602,50 +602,78 @@
                 const data = await resp.json();
                 renderJobs(data.jobs);
             } catch (err) {
-                document.getElementById('jobsList').innerHTML = `<p class="error-message">Failed to load jobs: ${err.message}</p>`;
+                const p = el('p', { className: 'error-message' }, `Failed to load jobs: ${err.message}`);
+                document.getElementById('jobsList').replaceChildren(p);
             }
+        }
+
+        // Small DOM builder: every text goes through textContent, never innerHTML,
+        // so job fields (video names, errors...) can never be read as HTML.
+        function el(tag, props = {}, ...children) {
+            const node = document.createElement(tag);
+            Object.assign(node, props);
+            children.filter(c => c !== null && c !== undefined && c !== false)
+                .forEach(c => node.append(c instanceof Node ? c : document.createTextNode(String(c))));
+            return node;
+        }
+
+        function jobButton(label, onClick) {
+            const btn = el('button', { className: 'secondary' }, label);
+            btn.addEventListener('click', onClick);   // no handler code built from job data
+            return btn;
         }
 
         function renderJobs(jobs) {
             const container = document.getElementById('jobsList');
             if (!jobs || jobs.length === 0) {
-                container.innerHTML = '<p style="color: #666; text-align: center; padding: 20px;">No jobs yet</p>';
+                const p = el('p', {}, 'No jobs yet');
+                p.style.cssText = 'color: #666; text-align: center; padding: 20px;';
+                container.replaceChildren(p);
                 return;
             }
 
-            container.innerHTML = jobs.map(job => `
-                <div class="job-item">
-                    <div class="job-header">
-                        <span class="job-id">${job.job_id}</span>
-                        <span class="job-status status-${job.status}">${job.status}</span>
-                    </div>
-                    <div class="progress-bar">
-                        <div class="progress-fill" style="width: ${job.progress || 0}%"></div>
-                    </div>
-                    <div class="job-details">
-                        <span class="job-detail">Type: ${job.type}</span>
-                        <span class="job-detail">Video: ${job.video}</span>
-                        <span class="job-detail">Codec: ${job.codec || 'N/A'}</span>
-                        <span class="job-detail">Progress: ${job.progress || 0}%</span>
-                        ${job.rungs_done !== undefined ? `<span class="job-detail">Rungs: ${job.rungs_done}/${job.rungs_total}</span>` : ''}
-                        ${job.error ? `<span class="job-detail" style="color: #dc3545;">Error: ${job.error}</span>` : ''}
-                    </div>
-                    <div style="margin-top: 10px; display: flex; gap: 10px;">
-                        ${job.status === 'done' && job.ladder_job_id ?
-                            `<button class="secondary" onclick="playLadderJob('${job.ladder_job_id}')">Play HLS</button>` :
-                            ''}
-                        ${job.status === 'done' && job.output_file ?
-                            `<button class="secondary" onclick="playVideoFile('${job.output_file}')">Play Video</button>` :
-                            ''}
-                        <button class="secondary" onclick="showJobDetails('${job.job_id}')">Details</button>
-                    </div>
-                </div>
-            `).join('');
+            container.replaceChildren(...jobs.map(job => {
+                const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+                const status = ['pending', 'running', 'done', 'failed'].includes(job.status) ? job.status : 'pending';
+
+                const fill = el('div', { className: 'progress-fill' });
+                fill.style.width = `${progress}%`;
+
+                const details = el('div', { className: 'job-details' },
+                    el('span', { className: 'job-detail' }, `Type: ${job.type}`),
+                    el('span', { className: 'job-detail' }, `Video: ${job.video}`),
+                    el('span', { className: 'job-detail' }, `Codec: ${job.codec || 'N/A'}`),
+                    el('span', { className: 'job-detail' }, `Progress: ${progress}%`),
+                    job.rungs_done !== undefined
+                        ? el('span', { className: 'job-detail' }, `Rungs: ${job.rungs_done}/${job.rungs_total}`)
+                        : null);
+                if (job.error) {
+                    const err = el('span', { className: 'job-detail' }, `Error: ${job.error}`);
+                    err.style.color = '#dc3545';
+                    details.append(err);
+                }
+
+                const actions = el('div', {},
+                    job.status === 'done' && job.ladder_job_id
+                        ? jobButton('Play HLS', () => playLadderJob(job.ladder_job_id)) : null,
+                    job.status === 'done' && job.output_file
+                        ? jobButton('Play Video', () => playVideoFile(job.output_file)) : null,
+                    jobButton('Details', () => showJobDetails(job.job_id)));
+                actions.style.cssText = 'margin-top: 10px; display: flex; gap: 10px;';
+
+                return el('div', { className: 'job-item' },
+                    el('div', { className: 'job-header' },
+                        el('span', { className: 'job-id' }, job.job_id),
+                        el('span', { className: `job-status status-${status}` }, job.status)),
+                    el('div', { className: 'progress-bar' }, fill),
+                    details,
+                    actions);
+            }));
         }
 
         async function showJobDetails(jobId) {
             try {
-                const resp = await fetch(`/video/job/${jobId}`);
+                const resp = await fetch(`/video/job/${encodeURIComponent(jobId)}`);
                 const data = await resp.json();
                 alert(JSON.stringify(data, null, 2));
             } catch (err) {
@@ -894,7 +922,11 @@
         // Utility
         function showStatus(elementId, message, isError = false) {
             const el = document.getElementById(elementId);
-            el.innerHTML = `<div class="${isError ? 'error-message' : 'success-message'}">${message}</div>`;
+            // textContent: messages may contain server details or file names (no HTML)
+            const box = document.createElement('div');
+            box.className = isError ? 'error-message' : 'success-message';
+            box.textContent = message;
+            el.replaceChildren(box);
         }
 
         // Initial load

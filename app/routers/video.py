@@ -21,6 +21,7 @@ Source videos are referenced by plain file name only and resolved inside
 """
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -953,6 +954,11 @@ def hls_package(
 # Uploads are written in chunks of this size and counted (never read whole)
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 
+# Upload names (stricter than source names in /videos): letters, digits, "-"
+# and "_", then exactly one extension from the video list. No spaces, quotes,
+# "<", ">" or extra dots, so a name is safe in URLs, logs and the GUI.
+UPLOAD_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,200}\.(?:mp4|mov|mkv|avi|webm|m4v)", re.IGNORECASE)
+
 
 def _video_name_taken(name: str) -> bool:
     """True if a video with this name exists in /videos or /uploads.
@@ -1007,7 +1013,7 @@ def upload_video(file: UploadFile = File(...)) -> dict:
     which the worker reads after /videos. Plain def: the file is written with
     blocking I/O in FastAPI's threadpool.
 
-    - 400: not a plain video file name, or not a real video (ffprobe check;
+    - 400: name not matching UPLOAD_NAME_RE, or not a real video (ffprobe check;
       the file is deleted)
     - 409: a video with that name already exists in /videos or /uploads
     - 413: larger than MAX_VIDEO_UPLOAD_BYTES (200 MB)
@@ -1018,9 +1024,10 @@ def upload_video(file: UploadFile = File(...)) -> dict:
     never leaves a file behind.
     """
     name = file.filename
-    if not valid_video_name(name) or resolve_video(name, must_exist=False) is None:
-        raise HTTPException(400, "Invalid video file name: use a plain name with a video "
-                                 "extension (.mp4, .mov, .mkv, .avi, .webm, .m4v)")
+    if not isinstance(name, str) or not UPLOAD_NAME_RE.fullmatch(name) \
+            or not valid_video_name(name) or resolve_video(name, must_exist=False) is None:
+        raise HTTPException(400, "Invalid video file name: use only letters, digits, - and _, "
+                                 "plus one extension (.mp4, .mov, .mkv, .avi, .webm, .m4v)")
     if _video_name_taken(name):
         raise HTTPException(409, f"A video named '{name}' already exists. "
                                  "Rename the file and upload it again.")

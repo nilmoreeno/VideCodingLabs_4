@@ -209,7 +209,11 @@
         const infoPanel = document.getElementById('infoPanel');
 
         function showStatus(message, isError = false) {
-            statusMessage.innerHTML = `<div class="${isError ? 'error-message' : 'success-message'}">${message}</div>`;
+            // textContent: messages may contain server details (no HTML)
+            const box = document.createElement('div');
+            box.className = isError ? 'error-message' : 'success-message';
+            box.textContent = message;
+            statusMessage.replaceChildren(box);
         }
 
         function updateInfoPanel(text) {
