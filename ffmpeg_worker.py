@@ -632,58 +632,47 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         else:
             self._send_error(404, f"Unknown endpoint: {path}")
 
+    # POST path -> handler method name. Only fixed operations exist: the
+    # generic /run endpoint (arbitrary ffmpeg arguments) was removed (Ex 10, A).
+    # P2 Ex 8: a table instead of a 19-branch if/elif chain.
+    POST_ROUTES = {
+        "/resize": "_handle_resize",
+        "/chroma": "_handle_chroma",
+        "/encode/jpeg": "_handle_encode_jpeg",
+        "/encode/jpeg2000": "_handle_encode_jpeg2000",
+        "/metrics": "_handle_metrics",
+        "/video/resize": "_handle_video_resize",
+        "/video/chroma": "_handle_video_chroma",
+        "/video/probe": "_handle_video_probe",
+        "/video/tracks": "_handle_video_tracks",
+        "/video/motion-vectors": "_handle_video_motion_vectors",
+        "/video/yuv-histogram": "_handle_video_yuv_histogram",
+        "/video/gop": "_handle_video_gop",
+        "/video/gop-encode": "_handle_video_gop_encode",
+        "/video/audio-tracks": "_handle_video_audio_tracks",
+        "/video/bbb-container": "_handle_video_bbb_container",
+        "/video/encode": "_handle_video_encode",
+        "/video/vmaf": "_handle_video_vmaf",
+        "/video/hls-package": "_handle_video_hls_package",
+    }
+
     @_logged
     def do_POST(self):
-        """Handle POST requests for FFmpeg operations."""
-        parsed = urlparse(self.path)
-        path = parsed.path
+        """Handle POST requests for FFmpeg operations (routes in POST_ROUTES)."""
+        path = urlparse(self.path).path
 
         data = self._read_json_body()
         if data is None:
             return
 
-        # Route to appropriate handler. Only fixed operations exist: the
-        # generic /run endpoint (arbitrary ffmpeg arguments) was removed (Ex 10, A).
         if path == "/health":
             self._send_json({"status": "ok"})
-        elif path == "/resize":
-            self._handle_resize(data)
-        elif path == "/chroma":
-            self._handle_chroma(data)
-        elif path == "/encode/jpeg":
-            self._handle_encode_jpeg(data)
-        elif path == "/encode/jpeg2000":
-            self._handle_encode_jpeg2000(data)
-        elif path == "/metrics":
-            self._handle_metrics(data)
-        elif path == "/video/resize":
-            self._handle_video_resize(data)
-        elif path == "/video/chroma":
-            self._handle_video_chroma(data)
-        elif path == "/video/probe":
-            self._handle_video_probe(data)
-        elif path == "/video/tracks":
-            self._handle_video_tracks(data)
-        elif path == "/video/motion-vectors":
-            self._handle_video_motion_vectors(data)
-        elif path == "/video/yuv-histogram":
-            self._handle_video_yuv_histogram(data)
-        elif path == "/video/gop":
-            self._handle_video_gop(data)
-        elif path == "/video/gop-encode":
-            self._handle_video_gop_encode(data)
-        elif path == "/video/audio-tracks":
-            self._handle_video_audio_tracks(data)
-        elif path == "/video/bbb-container":
-            self._handle_video_bbb_container(data)
-        elif path == "/video/encode":
-            self._handle_video_encode(data)
-        elif path == "/video/vmaf":
-            self._handle_video_vmaf(data)
-        elif path == "/video/hls-package":
-            self._handle_video_hls_package(data)
-        else:
+            return
+        handler = self.POST_ROUTES.get(path)
+        if handler is None:
             self._send_error(404, f"Unknown endpoint: {path}")
+            return
+        getattr(self, handler)(data)
 
     def _read_json_body(self):
         """Read and parse the JSON body; send 4xx and return None if invalid.
