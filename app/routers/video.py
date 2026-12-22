@@ -1,14 +1,15 @@
 """Video endpoints (S2 MPEG-4 lab).
 
-GET  /video/list        names of the source videos in /videos
-POST /video/resolution  re-encode a segment of a video at another resolution (Ex 2)
-POST /video/chroma      re-encode a segment with 4:4:4 / 4:2:2 / 4:2:0 chroma (Ex 3)
+GET  /video/list            names of the source videos in /videos
+POST /video/resolution      re-encode a segment of a video at another resolution (Ex 2)
+POST /video/chroma          re-encode a segment with 4:4:4 / 4:2:2 / 4:2:0 chroma (Ex 3)
 POST /video/chroma/compare  sizes of the same segment in the three modes (Ex 3)
-GET  /video/info        codec, profile/level, bitrate, fps, pix_fmt... via ffprobe (Ex 4)
-POST /video/bbb-container  20 s cut + AAC mono / MP3 stereo / AC3 tracks in one MP4 (Ex 5)
-POST /video/encode      transcode to VP8, VP9, HEVC, AV1 (P2 Ex 2)
+GET  /video/info            codec, profile/level, bitrate, fps, pix_fmt... via ffprobe (Ex 4)
+POST /video/bbb-container   20 s cut + AAC mono / MP3 stereo / AC3 tracks in one MP4 (Ex 5)
+POST /video/encode          transcode to VP8, VP9, HEVC, AV1 (P2 Ex 2)
 POST /video/encode-compare  codec comparison at same bitrate (P2 Ex 3)
-POST /video/ladder      encoding ladder 1080p/720p/480p/360p, kept in ./outputs (P2 Ex 4)
+POST /video/ladder          encoding ladder 1080p/720p/480p/360p, kept in ./outputs (P2 Ex 4)
+POST /video/hls-package     package ladder renditions as HLS (P2 Ex 5)
 
 Source videos are referenced by plain file name only and resolved inside
 /videos (mounted read-only). FFmpeg runs only in the worker.
@@ -31,7 +32,8 @@ from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoRespo
                          GOPCompareResult, GOPCompareResponse, AudioTracksResponse,
                          CodecsResponse, CodecAvailability, FilterAvailability,
                          VideoEncodeResponse, EncodeComparisonResponse,
-                         EncodeComparisonResult, LadderResponse)
+                         EncodeComparisonResult, LadderResponse,
+                         HLSPackageResponse, HLSRendition)
 from services.ffmpeg_client import get_ffmpeg_client, list_videos, resolve_video
 from services.ladder import LADDER_CODECS, RUNG_SIZES, run_ladder
 from services.video_info import summarize_probe
@@ -899,3 +901,36 @@ def bbb_container(
         filename=f"{source.stem}_{start}s_20s_4tracks.mp4",
         background=BackgroundTask(_remove_file, output_path),
     )
+
+
+# ============================================================
+# P2 Ex 5: POST /video/hls-package - package ladder as HLS
+# ============================================================
+
+@router.post("/hls-package", response_model=HLSPackageResponse)
+@image_job
+def hls_package(
+    job_id: str = Query(..., max_length=64,
+                        description="Ladder job ID (ladder_<32 hex>), from POST /video/ladder"),
+) -> HLSPackageResponse:
+    """Package a ladder job's renditions as HLS.
+
+    Takes a job_id from a previous POST /video/ladder call. The worker reads
+    the manifest.json in ./outputs/<job_id>/, segments each MP4 rung into
+    6 s HLS segments (stream copy, no re-encode), and writes a master playlist
+    (master.m3u8) referencing all renditions with their bandwidth and resolution.
+    The HLS files are kept in ./outputs/<job_id>/hls/.
+
+    The response includes the master playlist path (relative to ./outputs) and
+    the list of available renditions for the web player.
+    """
+    if not isinstance(job_id, str) or not job_id.startswith("ladder_") or len(job_id) != 39:
+        raise HTTPException(400, "job_id must be a valid ladder_<32 hex> name")
+
+    client = get_ffmpeg_client()
+    try:
+        result = client.package_hls(job_id)
+    except Exception as e:
+        raise public_error(502, "HLS packaging failed", e)
+
+    return HLSPackageResponse(**result)

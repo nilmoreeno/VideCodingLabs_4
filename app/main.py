@@ -2,8 +2,10 @@
 
 This module creates the FastAPI app with all endpoints registered.
 """
+from pathlib import Path
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.staticfiles import StaticFiles
 
 from app.errors import validation_error_handler
 from app.limits import BodySizeLimitMiddleware, MAX_JSON_BODY_BYTES, MAX_REQUEST_BYTES
@@ -32,6 +34,16 @@ app.include_router(jpeg.router)
 app.include_router(battle.router)
 app.include_router(version.router)
 app.include_router(video.router)
+
+# Serve static files for the HLS web player (P2 Ex 5)
+static_dir = Path(__file__).parent.parent / "static"
+if static_dir.is_dir():
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+# Serve outputs directory for HLS segments and playlists (P2 Ex 5)
+outputs_dir = Path("/outputs")
+if outputs_dir.is_dir():
+    app.mount("/outputs", StaticFiles(directory=outputs_dir), name="outputs")
 
 
 @app.get("/health", tags=["health"])

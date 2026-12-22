@@ -47,6 +47,8 @@ WORKDIR /app
 COPY --chown=app:app app/ ./app/
 COPY --chown=app:app services/ ./services/
 COPY --chown=app:app tests/ ./tests/
+# Static files for HLS web player (P2 Ex 5)
+COPY --chown=app:app static/ ./static/
 # The FFmpeg worker script is only copied so tests/test_security.py can test
 # its handlers; the API never runs it (Ex 10)
 COPY --chown=app:app ffmpeg_worker.py ./

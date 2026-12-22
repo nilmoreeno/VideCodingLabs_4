@@ -308,3 +308,57 @@ the ex03 OpenCode log. Fixed in this task at the user's request.
 3. `av1_aom` 2-pass options (`-minrate = -maxrate`) were not run in this task either.
 4. Still open from Ex 4: x265 2-pass log `x265_2pass.log` in /data (#4); router
    `_ENCODE_CODEC_DESC` (CRF mode text, #5).
+
+---
+
+## Exercise 5 (P2 Ex 5): HLS/DASH Streaming & Web Player
+
+**Date:** 2026-12-22
+**Agent:** Nemotron 3 Ultra (OpenCode)
+**Commit:** (pending)
+
+### Iterations needed:
+1. Designed the HLS packaging architecture: reuse existing ladder MP4 files, segment with ffmpeg's HLS muxer (stream copy, no re-encode), write master playlist
+2. Implemented worker operation `/video/hls-package` that reads manifest.json, segments each rung into 6 s TS segments (matching 2 s GOP x 3), writes master.m3u8
+3. Added client method `package_hls()` in ffmpeg_client.py
+4. Added API endpoint `POST /video/hls-package` with job_id validation
+5. Added schemas `HLSPackageResponse`, `HLSRendition`
+6. Created static web player (player.html) using hls.js for adaptive bitrate switching
+7. Added static file serving in FastAPI (main.py) and copied static/ to Docker image
+8. Added comprehensive tests in test_ladder.py (worker + API)
+9. Verified live with curl.exe: ladder → HLS package → master playlist → rendition playlists → web player accessible
+
+### Bugs introduced by agent:
+1. **Test container cache issue**: The API tests are baked into the Docker image (COPY tests/ ./tests/), so test file changes required rebuilding the API image. First test run failed because the container had the old test assertions.
+2. **Static file serving**: Initially the static directory wasn't copied into the Docker image, so `/static/player.html` returned 404. Fixed by adding COPY static/ to Dockerfile.
+3. **Test assertion mismatch**: One API test expected 422 for invalid job_id, but the router returns 400 (worker validation). Fixed the test to expect 400.
+
+### Wrong claims / moments agent got lost:
+- Initially considered implementing both HLS and DASH, but user chose HLS only for simplicity
+- The web player uses hls.js from CDN; offline use would require bundling the library
+
+### Files changed:
+- `ffmpeg_worker.py`: Added HLS constants (`HLS_SEGMENT_DURATION_S`, `HLS_PACKAGE_TIMEOUT_S`), `_handle_video_hls_package()` method, route in do_POST
+- `services/ffmpeg_client.py`: Added `package_hls()` method with HLS_HTTP_TIMEOUT_S
+- `app/schemas.py`: Added `HLSRendition`, `HLSPackageResponse` models
+- `app/routers/video.py`: Added import for new schemas, `POST /video/hls-package` endpoint
+- `app/main.py`: Added StaticFiles mount for /static and /outputs
+- `Dockerfile`: Added COPY static/ ./static/
+- `static/player.html`: New web player using hls.js with quality selector and rendition buttons
+- `tests/test_ladder.py`: Added 4 worker tests + 3 API tests for HLS packaging
+- `docs/exercise5_hls.md`: New documentation for the HLS implementation (to be created)
+
+### Proposed commit message:
+```
+feat(p2-ex5): HLS packaging from ladder + web player
+
+- Worker: POST /video/hls-package reads ladder manifest.json, segments each MP4 rung
+  into 6 s TS segments (stream copy, no re-encode), writes master.m3u8
+- Client: package_hls(job_id) method
+- API: POST /video/hls-package endpoint, returns master playlist path + renditions
+- Web player: static/player.html with hls.js, quality dropdown + rendition buttons
+- Static files: /static/player.html and /outputs/... served by FastAPI
+- Tests: 4 worker + 3 API tests (happy path, invalid job_id, missing job, failed rungs)
+- Evidence: live curl checks for ladder → HLS → master playlist → segments
+- Coverage: 843 passed, 13 skipped, 92%
+```

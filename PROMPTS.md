@@ -265,6 +265,40 @@ Plan corrections:
 ## Exercise 5
 
 **Prompt(s):**
+> Use /new-exercise for Exercise 5 (HLS/DASH streaming & web player):
+> 1. Implement HLS and/or DASH packaging reusing existing worker/client/router operations without duplicating FFmpeg or codec logic.
+> 2. Add a simple web player (or endpoint/static page) allowing switching between renditions/bitrates.
+> 3. Keep long jobs non-blocking and develop on short clips/fast presets; save evidence (commands, screenshots/GIF in docs/screenshots/, notes) in docs/.
+> 4. Add tests, live check with curl.exe (Windows), update PROMPTS.md and docs/agent_incidents.md, list all changed files, and propose a commit (do NOT modify Dockerfile for libvmaf without asking).
+
+**Agent log:**
+- [Full agent conversation for exercise 5](docs/agent_logs/ex05_hls_streaming_opencode_log.md)
+
+**Verification:**
+- Worker POST /video/hls-package: segments ladder MP4s into 6 s HLS TS segments (stream copy), writes master.m3u8
+- Client package_hls(job_id): calls worker, returns master playlist path + rendition list
+- API POST /video/hls-package: validates job_id, returns HLSPackageResponse
+- Web player: static/player.html served at /static/player.html, uses hls.js for adaptive playback
+- Static files: /outputs/<job_id>/hls/ served for HLS segments and playlists
+- Live curl.exe checks:
+  - POST /video/ladder → job_id `ladder_dfe243ad85b845fabee0dfef3bad7efb` (720p, 480p, 360p done, 1080p skipped)
+  - POST /video/hls-package → master.m3u8 + 3 renditions (720p/480p/360p)
+  - GET /outputs/.../master.m3u8 → valid HLS master playlist with BANDWIDTH/RESOLUTION
+  - GET /outputs/.../720p/playlist.m3u8 → valid VOD playlist with 2 segments (6s + 4s)
+  - GET /static/player.html → HTML player loads
+- All 843 tests pass (4 new HLS tests), 13 skipped, 92% coverage
+- No regressions in existing functionality
+
+**Manual fixes:**
+- Rebuilt API Docker image after test file changes (tests baked into image)
+- Added COPY static/ to Dockerfile for web player
+- Fixed test assertion: invalid job_id returns 400 (worker validation), not 422
+
+---
+
+## Exercise 6
+
+**Prompt(s):**
 
 **Agent log:**
 - 

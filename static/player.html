@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HLS Video Player - P2 Ex 5</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest/dist/hls.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+        .container {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        .video-section {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .controls {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            flex-wrap: wrap;
+            margin-bottom: 20px;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+        label {
+            font-weight: 600;
+            font-size: 14px;
+            color: #555;
+        }
+        input[type="text"] {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            min-width: 300px;
+        }
+        button {
+            padding: 8px 16px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            transition: background-color 0.2s;
+        }
+        button:hover:not(:disabled) {
+            background-color: #0056b3;
+        }
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        .quality-selector {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        select {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            background: white;
+        }
+        .video-wrapper {
+            position: relative;
+            width: 100%;
+            max-width: 960px;
+            margin: 0 auto;
+            background: #000;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        video {
+            width: 100%;
+            display: block;
+        }
+        .info-panel {
+            background: #f8f9fa;
+            border-radius: 4px;
+            padding: 15px;
+            margin-top: 15px;
+            font-size: 13px;
+            font-family: monospace;
+            white-space: pre-wrap;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .rendition-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .rendition-btn {
+            padding: 6px 12px;
+            background-color: #6c757d;
+            font-size: 12px;
+        }
+        .rendition-btn.active {
+            background-color: #28a745;
+        }
+        .rendition-btn:disabled {
+            background-color: #dee2e6;
+            color: #6c757d;
+        }
+        .error-message {
+            color: #dc3545;
+            padding: 10px;
+            background: #f8d7da;
+            border-radius: 4px;
+            margin-top: 10px;
+        }
+        .success-message {
+            color: #155724;
+            padding: 10px;
+            background: #d4edda;
+            border-radius: 4px;
+            margin-top: 10px;
+        }
+        @media (max-width: 768px) {
+            .controls {
+                flex-direction: column;
+                align-items: stretch;
+            }
+            input[type="text"] {
+                min-width: 100%;
+            }
+            .quality-selector {
+                justify-content: space-between;
+            }
+        }
+    </style>
+</head>
+<body>
+    <h1>HLS Adaptive Streaming Player</h1>
+    <p style="text-align: center; color: #666;">
+        P2 Exercise 5 - HLS/DASH Streaming &amp; Web Player
+    </p>
+
+    <div class="container">
+        <div class="video-section">
+            <div class="controls">
+                <div class="control-group" style="flex: 1;">
+                    <label for="jobIdInput">Ladder Job ID (from POST /video/ladder):</label>
+                    <input type="text" id="jobIdInput" placeholder="e.g., ladder_a1b2c3d4e5f6789012345678901234ab" />
+                </div>
+                <button id="loadBtn" onclick="loadHLS()">Load HLS</button>
+            </div>
+
+            <div class="quality-selector" id="qualitySelector" style="display: none;">
+                <label for="qualitySelect">Quality:</label>
+                <select id="qualitySelect" onchange="switchQuality()">
+                    <option value="auto">Auto</option>
+                </select>
+                <span id="currentQuality" style="font-size: 13px; color: #666;"></span>
+            </div>
+
+            <div class="rendition-list" id="renditionList" style="display: none;"></div>
+
+            <div class="video-wrapper">
+                <video id="videoPlayer" controls crossorigin="anonymous"></video>
+            </div>
+
+            <div id="statusMessage"></div>
+
+            <div class="info-panel" id="infoPanel">
+                Load a ladder job ID to see HLS master playlist info and available renditions.
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let hls = null;
+        let renditions = [];
+        let currentLevel = -1; // -1 = auto
+
+        const video = document.getElementById('videoPlayer');
+        const jobIdInput = document.getElementById('jobIdInput');
+        const loadBtn = document.getElementById('loadBtn');
+        const qualitySelector = document.getElementById('qualitySelect');
+        const qualitySelectorDiv = document.getElementById('qualitySelector');
+        const currentQualitySpan = document.getElementById('currentQuality');
+        const renditionList = document.getElementById('renditionList');
+        const statusMessage = document.getElementById('statusMessage');
+        const infoPanel = document.getElementById('infoPanel');
+
+        function showStatus(message, isError = false) {
+            statusMessage.innerHTML = `<div class="${isError ? 'error-message' : 'success-message'}">${message}</div>`;
+        }
+
+        function updateInfoPanel(text) {
+            infoPanel.textContent = text;
+        }
+
+        function loadHLS() {
+            const jobId = jobIdInput.value.trim();
+            if (!jobId) {
+                showStatus('Please enter a job ID', true);
+                return;
+            }
+
+            if (!jobId.startsWith('ladder_') || jobId.length !== 39) {
+                showStatus('Job ID must be in format: ladder_<32 hex chars>', true);
+                return;
+            }
+
+            // Clean up previous HLS instance
+            if (hls) {
+                hls.destroy();
+                hls = null;
+            }
+
+            loadBtn.disabled = true;
+            loadBtn.textContent = 'Loading...';
+            showStatus('Loading HLS master playlist...');
+            qualitySelectorDiv.style.display = 'none';
+            renditionList.style.display = 'none';
+            renditionList.innerHTML = '';
+
+            // Fetch the HLS package info from the API
+            fetch(`/video/hls-package?job_id=${encodeURIComponent(jobId)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' }
+            })
+            .then(response => {
+                if (!response.ok) {
+                    return response.json().then(err => { throw new Error(err.detail || `HTTP ${response.status}`); });
+                }
+                return response.json();
+            })
+            .then(data => {
+                renditions = data.renditions || [];
+                const masterUrl = `/outputs/${data.master_playlist}`;
+
+                updateInfoPanel(
+                    `Job ID: ${data.job_id}\n` +
+                    `Master Playlist: ${data.master_playlist}\n` +
+                    `Renditions: ${renditions.length}\n\n` +
+                    renditions.map(r =>
+                        `${r.name}: ${r.width}x${r.height} @ ${(r.bandwidth_bps / 1000).toFixed(0)} kbps`
+                    ).join('\n')
+                );
+
+                // Populate quality selector
+                qualitySelector.innerHTML = '<option value="auto">Auto</option>';
+                renditions.forEach((r, i) => {
+                    const opt = document.createElement('option');
+                    opt.value = i;
+                    opt.textContent = `${r.name} (${r.width}x${r.height}, ${(r.bandwidth_bps / 1000).toFixed(0)} kbps)`;
+                    qualitySelector.appendChild(opt);
+                });
+
+                // Populate rendition buttons
+                renditions.forEach((r, i) => {
+                    const btn = document.createElement('button');
+                    btn.className = 'rendition-btn';
+                    btn.textContent = `${r.name} (${(r.bandwidth_bps / 1000).toFixed(0)} kbps)`;
+                    btn.onclick = () => switchToLevel(i);
+                    btn.dataset.level = i;
+                    renditionList.appendChild(btn);
+                });
+
+                qualitySelectorDiv.style.display = 'flex';
+                renditionList.style.display = 'flex';
+
+                // Initialize HLS.js
+                if (Hls.isSupported()) {
+                    hls = new Hls({
+                        enableWorker: true,
+                        lowLatencyMode: false,
+                        startLevel: -1, // auto
+                        capLevelToPlayerSize: true,
+                    });
+
+                    hls.loadSource(masterUrl);
+                    hls.attachMedia(video);
+
+                    hls.on(Hls.Events.MANIFEST_PARSED, (event, data) => {
+                        showStatus(`HLS loaded: ${data.levels.length} quality levels available`);
+                        loadBtn.disabled = false;
+                        loadBtn.textContent = 'Load HLS';
+                        updateQualityUI();
+                    });
+
+                    hls.on(Hls.Events.LEVEL_SWITCHED, (event, data) => {
+                        currentLevel = data.level;
+                        updateQualityUI();
+                    });
+
+                    hls.on(Hls.Events.ERROR, (event, data) => {
+                        if (data.fatal) {
+                            showStatus(`HLS Error: ${data.type} - ${data.details}`, true);
+                            if (data.type === 'networkError') {
+                                hls.startLoad();
+                            } else if (data.type === 'mediaError') {
+                                hls.recoverMediaError();
+                            } else {
+                                hls.destroy();
+                                hls = null;
+                            }
+                        }
+                    });
+                } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                    // Safari native HLS support
+                    video.src = masterUrl;
+                    video.addEventListener('loadedmetadata', () => {
+                        showStatus('HLS loaded (native Safari playback)');
+                        loadBtn.disabled = false;
+                        loadBtn.textContent = 'Load HLS';
+                    });
+                } else {
+                    showStatus('HLS is not supported in this browser', true);
+                    loadBtn.disabled = false;
+                    loadBtn.textContent = 'Load HLS';
+                }
+            })
+            .catch(err => {
+                showStatus(`Failed to load HLS: ${err.message}`, true);
+                loadBtn.disabled = false;
+                loadBtn.textContent = 'Load HLS';
+            });
+        }
+
+        function switchQuality() {
+            if (!hls) return;
+            const level = qualitySelector.value;
+            if (level === 'auto') {
+                hls.currentLevel = -1;
+                currentLevel = -1;
+            } else {
+                hls.currentLevel = parseInt(level, 10);
+                currentLevel = parseInt(level, 10);
+            }
+            updateQualityUI();
+        }
+
+        function switchToLevel(level) {
+            if (!hls) return;
+            qualitySelector.value = level;
+            hls.currentLevel = level;
+            currentLevel = level;
+            updateQualityUI();
+        }
+
+        function updateQualityUI() {
+            if (currentLevel === -1) {
+                currentQualitySpan.textContent = '(Auto)';
+            } else if (renditions[currentLevel]) {
+                const r = renditions[currentLevel];
+                currentQualitySpan.textContent = `→ ${r.name} (${(r.bandwidth_bps / 1000).toFixed(0)} kbps)`;
+            }
+
+            // Update button states
+            document.querySelectorAll('.rendition-btn').forEach((btn, i) => {
+                if (i === currentLevel) {
+                    btn.classList.add('active');
+                } else {
+                    btn.classList.remove('active');
+                }
+            });
+        }
+
+        // Allow Enter key in job ID input to load
+        jobIdInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                loadHLS();
+            }
+        });
+    </script>
+</body>
+</html>

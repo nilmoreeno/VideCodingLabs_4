@@ -375,3 +375,19 @@ class LadderResponse(BaseModel):
     gop_seconds: int = Field(..., description="Fixed keyframe interval in seconds")
     audio: str = Field(..., description="Audio of every rung")
     rungs: List[LadderRungResult] = Field(..., description="Rungs, highest first")
+
+
+class HLSRendition(BaseModel):
+    """One HLS rendition in the master playlist (P2 Ex 5)."""
+    name: str = Field(..., description="Rung name, e.g. 1080p")
+    width: int = Field(..., description="Frame width in pixels")
+    height: int = Field(..., description="Frame height in pixels")
+    bandwidth_bps: int = Field(..., description="Target bandwidth in bits per second")
+    playlist: str = Field(..., description="Relative path to the rendition playlist")
+
+
+class HLSPackageResponse(BaseModel):
+    """Response for POST /video/hls-package (P2 Ex 5)."""
+    job_id: str = Field(..., description="Ladder job ID")
+    master_playlist: str = Field(..., description="Relative path to master.m3u8 from ./outputs")
+    renditions: List[HLSRendition] = Field(..., description="Available renditions")

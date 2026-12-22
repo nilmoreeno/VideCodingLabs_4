@@ -6,8 +6,10 @@
 - POST /video/ladder with the FFmpeg client mocked, like tests/test_endpoints.py.
 - One real-ffmpeg effect test (skipped in the API image): the rungs really
   have the requested sizes, falling bitrates and keyframes at the same times.
+- P2 Ex 5: HLS packaging tests.
 """
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -408,3 +410,208 @@ def test_ladder_rungs_real_ffmpeg(tmp_path, monkeypatch, codec):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ============================================================
+# P2 Ex 5: HLS packaging tests
+# ============================================================
+
+class FakeHLSFFmpeg(FakePassFFmpeg):
+    """FakeFFmpeg that simulates HLS segmentation output."""
+
+    def __call__(self, cmd, **kwargs):
+        if "-f" in cmd and cmd[cmd.index("-f") + 1] == "hls":
+            # Simulate HLS segmentation: create segment files and playlist
+            seg_pattern_idx = cmd.index("-hls_segment_filename") + 1
+            seg_pattern = cmd[seg_pattern_idx]
+            playlist_idx = cmd.index("-hls_segment_filename") + 3  # after pattern
+            # Find the playlist output (last argument)
+            playlist = cmd[-1]
+            seg_dir = os.path.dirname(playlist)
+            Path(seg_dir).mkdir(parents=True, exist_ok=True)
+            # Create a fake playlist
+            Path(playlist).write_text("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-PLAYLIST-TYPE:VOD\nseg_00000.ts\nseg_00001.ts\n#EXT-X-ENDLIST\n")
+            # Create fake segment files
+            for i in range(2):
+                seg_file = seg_pattern.replace("%05d", f"{i:05d}")
+                Path(seg_file).write_bytes(b"fake ts segment")
+        return super().__call__(cmd, **kwargs)
+
+
+@pytest.fixture
+def hls_worker(tmp_path, monkeypatch):
+    """Worker with faked ffmpeg for HLS packaging, OUTPUTS_DIR in tmp."""
+    fake = FakeHLSFFmpeg()
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    monkeypatch.setattr(ffmpeg_worker, "get_codecs", lambda: ALL_CODECS)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    monkeypatch.setattr(ffmpeg_worker, "OUTPUTS_DIR", str(outputs))
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    # Create a fake ladder job with manifest.json
+    job_path = outputs / JOB
+    job_path.mkdir()
+    manifest = {
+        "job_id": JOB,
+        "source_video": "test.mov",
+        "codec": "h264",
+        "start": 0,
+        "duration": 4,
+        "source_height": 360,
+        "gop_frames": 50,
+        "gop_seconds": 2,
+        "audio": "aac 128k",
+        "rungs": [
+            {"name": "360p", "width": 640, "height": 360, "target_video_kbps": 700,
+             "status": "done", "path": f"{JOB}/360p_h264.mp4", "size_bytes": 100000,
+             "total_kbps": 828.0, "encode_time_s": 2.5},
+        ],
+    }
+    (job_path / "manifest.json").write_text(json.dumps(manifest))
+    # Create a fake MP4 file for the rung
+    (job_path / "360p_h264.mp4").write_bytes(b"fake mp4")
+    yield base, fake, outputs
+    server.shutdown()
+    server.server_close()
+
+
+def _hls_package(base, job_id):
+    return requests.post(f"{base}/video/hls-package", json={"job_id": job_id}, timeout=5)
+
+
+def test_worker_hls_package_creates_master_and_rendition(hls_worker):
+    """HLS package: creates master.m3u8 and rendition playlist with segments."""
+    base, fake, outputs = hls_worker
+    r = _hls_package(base, JOB)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["success"] is True
+    assert data["job_id"] == JOB
+    assert "master.m3u8" in data["master_playlist"]
+    assert len(data["renditions"]) == 1
+    rend = data["renditions"][0]
+    assert rend["name"] == "360p"
+    assert rend["width"] == 640
+    assert rend["height"] == 360
+    assert rend["bandwidth_bps"] == 700_000
+    assert rend["playlist"] == "360p/playlist.m3u8"
+    # Check files were created
+    hls_dir = outputs / JOB / "hls"
+    assert (hls_dir / "master.m3u8").is_file()
+    assert (hls_dir / "360p" / "playlist.m3u8").is_file()
+    assert (hls_dir / "360p" / "seg_00000.ts").is_file()
+
+
+def test_worker_hls_package_rejects_invalid_job_id(hls_worker):
+    """Invalid job_id format returns 400."""
+    base, _, _ = hls_worker
+    for bad_id in ["ladder_short", "ladder_" + "x" * 32, "../ladder_" + "a" * 32, ""]:
+        r = _hls_package(base, bad_id)
+        assert r.status_code == 400, f"Expected 400 for {bad_id!r}, got {r.status_code}"
+
+
+def test_worker_hls_package_missing_job_returns_404(hls_worker):
+    """Non-existent job_id returns 404."""
+    base, _, _ = hls_worker
+    r = _hls_package(base, "ladder_" + "b" * 32)
+    assert r.status_code == 404
+
+
+def test_worker_hls_package_skips_failed_rungs(hls_worker):
+    """Rungs with status != done are skipped."""
+    base, fake, outputs = hls_worker
+    # Update manifest with a failed rung
+    job_path = outputs / JOB
+    manifest = {
+        "job_id": JOB,
+        "source_video": "test.mov",
+        "codec": "h264",
+        "start": 0,
+        "duration": 4,
+        "source_height": 360,
+        "gop_frames": 50,
+        "gop_seconds": 2,
+        "audio": "aac 128k",
+        "rungs": [
+            {"name": "360p", "width": 640, "height": 360, "target_video_kbps": 700,
+             "status": "done", "path": f"{JOB}/360p_h264.mp4", "size_bytes": 100000,
+             "total_kbps": 828.0, "encode_time_s": 2.5},
+            {"name": "480p", "width": 854, "height": 480, "target_video_kbps": 1200,
+             "status": "failed", "path": None, "size_bytes": None,
+             "total_kbps": None, "encode_time_s": None},
+        ],
+    }
+    (job_path / "manifest.json").write_text(json.dumps(manifest))
+    r = _hls_package(base, JOB)
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data["renditions"]) == 1
+    assert data["renditions"][0]["name"] == "360p"
+
+
+# API tests for POST /video/hls-package
+@pytest.fixture
+def hls_api(tmp_path, monkeypatch):
+    """Mocked FFmpeg client for HLS packaging API tests."""
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    monkeypatch.setenv("OUTPUTS_DIR", str(outputs))
+    # Create a fake ladder job
+    job_path = outputs / JOB
+    job_path.mkdir()
+    (job_path / "manifest.json").write_text(json.dumps({
+        "job_id": JOB, "source_video": "test.mov", "codec": "h264",
+        "start": 0, "duration": 4, "source_height": 360,
+        "gop_frames": 50, "gop_seconds": 2, "audio": "aac 128k",
+        "rungs": [{"name": "360p", "width": 640, "height": 360,
+                   "target_video_kbps": 700, "status": "done",
+                   "path": f"{JOB}/360p_h264.mp4", "size_bytes": 100000,
+                   "total_kbps": 828.0, "encode_time_s": 2.5}],
+    }))
+    (job_path / "360p_h264.mp4").write_bytes(b"fake mp4")
+
+    class FakeHLSClient:
+        def package_hls(self, job_id):
+            return {
+                "success": True,
+                "job_id": job_id,
+                "master_playlist": f"{job_id}/hls/master.m3u8",
+                "renditions": [{
+                    "name": "360p", "width": 640, "height": 360,
+                    "bandwidth_bps": 700_000, "playlist": "360p/playlist.m3u8",
+                }],
+            }
+        def get_codecs(self):
+            return ALL_CODECS
+
+    with patch(VIDEO_CLIENT_PATCH) as get_client:
+        client = MagicMock()
+        client.package_hls.side_effect = FakeHLSClient().package_hls
+        client.get_codecs.side_effect = FakeHLSClient().get_codecs
+        get_client.return_value = client
+        yield client, outputs
+
+
+def test_api_hls_package_happy_path(hls_api):
+    client, _ = hls_api
+    r = api.post("/video/hls-package", params={"job_id": JOB})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["job_id"] == JOB
+    assert "master.m3u8" in body["master_playlist"]
+    assert len(body["renditions"]) == 1
+    assert body["renditions"][0]["name"] == "360p"
+
+
+def test_api_hls_package_validation(hls_api):
+    # Invalid job_id format - worker validates and returns 400
+    r = api.post("/video/hls-package", params={"job_id": "invalid"})
+    assert r.status_code == 400
+
+
+def test_api_hls_package_worker_failure(hls_api):
+    client, _ = hls_api
+    client.package_hls.side_effect = RuntimeError("FFmpeg /video/hls-package failed: HTTP 500")
+    r = api.post("/video/hls-package", params={"job_id": JOB})
+    assert r.status_code == 502
+    assert r.json() == {"detail": "HLS packaging failed"}

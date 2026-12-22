@@ -289,6 +289,14 @@ VIDEO_VMAF_TIMEOUT_S = 300          # 20 s of 1080p (480 frames) + decoding
 VMAF_PROBE_TIMEOUT_S = 60           # -count_frames decodes the whole encode
 VMAF_DISTORTED_SUFFIXES = (".mp4", ".webm")
 
+# POST /video/hls-package (P2 Ex 5): package ladder renditions as HLS.
+# Takes a job_id (the ladder output folder) and segments each MP4 rung into
+# HLS segments (6 s each, matching the 2 s GOP x 3 = 6 s segment duration),
+# then writes a master playlist referencing all renditions. The operation
+# reuses the existing MP4 files from the ladder, no re-encoding.
+HLS_SEGMENT_DURATION_S = 6
+HLS_PACKAGE_TIMEOUT_S = 120
+
 
 def _gop_args(codec, args, gop):
     """Encoder args with a fixed GOP of `gop` frames and no scene-cut keyframes.
@@ -612,6 +620,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._handle_video_encode(data)
         elif path == "/video/vmaf":
             self._handle_video_vmaf(data)
+        elif path == "/video/hls-package":
+            self._handle_video_hls_package(data)
         else:
             self._send_error(404, f"Unknown endpoint: {path}")
 
@@ -1791,6 +1801,152 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"success": True, **scores, "distorted_frames": distorted_frames,
                          "video_bytes": video_bytes, "width": width, "height": height})
+
+    def _handle_video_hls_package(self, data):
+        """Package ladder renditions as HLS (P2 Ex 5).
+
+        Input: {"job_id": "ladder_<32 hex>"} (a folder in OUTPUTS_DIR containing
+        the MP4 renditions from /video/ladder and a manifest.json).
+
+        The worker reads the manifest.json to get the list of rungs (their
+        filenames, widths, heights, and bitrates). For each rung, it runs ffmpeg
+        with -f hls to segment the MP4 into 6 s TS segments (copying the video
+        and audio streams, no re-encoding). It writes a master playlist
+        (master.m3u8) referencing all renditions with their bandwidth and
+        resolution. The output is placed in OUTPUTS_DIR/job_id/hls/.
+        """
+        job_id = data.get("job_id")
+        if not isinstance(job_id, str) or not OUTPUT_DIR_RE.match(job_id):
+            self._send_error(400, "job_id must be a valid ladder folder name")
+            return
+
+        job_path = _plain_name_in(OUTPUTS_DIR, job_id)
+        if job_path is None or not os.path.isdir(job_path):
+            self._send_error(404, "Ladder job not found")
+            return
+
+        manifest_path = os.path.join(job_path, "manifest.json")
+        if not os.path.isfile(manifest_path):
+            self._send_error(404, "manifest.json not found in the job folder")
+            return
+
+        try:
+            with open(manifest_path, encoding="utf-8") as f:
+                manifest = json.loads(f.read())
+        except (OSError, json.JSONDecodeError) as e:
+            logger.warning("Failed to read manifest.json: %s", e)
+            self._send_error(500, "Failed to read ladder manifest")
+            return
+
+        rungs = manifest.get("rungs", [])
+        if not isinstance(rungs, list) or not rungs:
+            self._send_error(400, "Manifest has no rungs")
+            return
+
+        # Filter to only "done" rungs
+        done_rungs = [r for r in rungs if r.get("status") == "done" and r.get("path")]
+        if not done_rungs:
+            self._send_error(400, "No completed rungs to package")
+            return
+
+        # Create HLS output directory
+        hls_dir = os.path.join(job_path, "hls")
+        os.makedirs(hls_dir, exist_ok=True)
+
+        # Process each rung: segment the MP4 into HLS
+        renditions = []
+        for rung in done_rungs:
+            rung_path = rung.get("path")  # relative to outputs_dir, e.g. "ladder_xxx/1080p_h264.mp4"
+            if not rung_path:
+                continue
+            input_path = os.path.join(OUTPUTS_DIR, rung_path)
+            if not os.path.isfile(input_path):
+                logger.warning("Rung file not found: %s", input_path)
+                continue
+
+            rung_name = rung.get("name", "unknown")
+            width = rung.get("width")
+            height = rung.get("height")
+            target_kbps = rung.get("target_video_kbps")
+            if not all(isinstance(v, int) for v in (width, height, target_kbps)):
+                logger.warning("Invalid rung data: %s", rung)
+                continue
+
+            # Segment directory for this rendition
+            seg_dir = os.path.join(hls_dir, rung_name)
+            os.makedirs(seg_dir, exist_ok=True)
+            seg_pattern = os.path.join(seg_dir, "seg_%05d.ts")
+            playlist_path = os.path.join(seg_dir, "playlist.m3u8")
+
+            # ffmpeg command to segment with stream copy (no re-encode)
+            # -hls_time 6: 6 second segments (matches 2s GOP x 3)
+            # -hls_playlist_type vod: VOD playlist (not live)
+            # -hls_segment_filename: pattern for segment files
+            cmd = [
+                "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
+                "-i", input_path,
+                "-c", "copy",
+                "-f", "hls",
+                "-hls_time", str(HLS_SEGMENT_DURATION_S),
+                "-hls_playlist_type", "vod",
+                "-hls_segment_filename", seg_pattern,
+                playlist_path,
+            ]
+            result = self._run_ffmpeg(cmd, timeout=HLS_PACKAGE_TIMEOUT_S)
+            if not result.get("success"):
+                logger.warning("HLS segmentation failed for %s: %s", rung_name, result.get("error"))
+                continue
+
+            # Read the generated playlist to get segment count
+            if not os.path.isfile(playlist_path):
+                logger.warning("Playlist not created for %s", rung_name)
+                continue
+
+            # Add to renditions list for master playlist
+            renditions.append({
+                "name": rung_name,
+                "width": width,
+                "height": height,
+                "bandwidth": target_kbps * 1000,  # bits per second
+                "playlist": f"{rung_name}/playlist.m3u8",
+            })
+
+        if not renditions:
+            self._send_error(500, "No renditions were successfully packaged")
+            return
+
+        # Write master playlist
+        master_path = os.path.join(hls_dir, "master.m3u8")
+        try:
+            with open(master_path, "w", encoding="utf-8") as f:
+                f.write("#EXTM3U\n")
+                f.write("#EXT-X-VERSION:3\n")
+                for rend in renditions:
+                    f.write(
+                        f'#EXT-X-STREAM-INF:BANDWIDTH={rend["bandwidth"]},'
+                        f'RESOLUTION={rend["width"]}x{rend["height"]}\n'
+                    )
+                    f.write(f'{rend["playlist"]}\n')
+        except OSError as e:
+            logger.warning("Failed to write master playlist: %s", e)
+            self._send_error(500, "Failed to write master playlist")
+            return
+
+        self._send_json({
+            "success": True,
+            "job_id": job_id,
+            "master_playlist": f"{job_id}/hls/master.m3u8",
+            "renditions": [
+                {
+                    "name": r["name"],
+                    "width": r["width"],
+                    "height": r["height"],
+                    "bandwidth_bps": r["bandwidth"],
+                    "playlist": r["playlist"],
+                }
+                for r in renditions
+            ],
+        })
 
     def _handle_version(self):
         """Report the installed ffmpeg version.

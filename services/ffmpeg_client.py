@@ -1013,6 +1013,38 @@ class FFmpegClient:
             # Delete exactly the files this battle created, nothing else
             self._cleanup(*created)
 
+    # HLS packaging (P2 Ex 5)
+    HLS_HTTP_TIMEOUT_S = 120
+
+    def package_hls(self, job_id: str) -> Dict[str, Any]:
+        """Package ladder renditions as HLS (P2 Ex 5).
+
+        Calls the worker's fixed /video/hls-package operation.
+        The job_id must be a "ladder_<32 hex>" folder in OUTPUTS_DIR
+        containing MP4 renditions and manifest.json from /video/ladder.
+
+        Returns the worker's response with master_playlist path and renditions list.
+        The HLS files are kept in OUTPUTS_DIR/job_id/hls/.
+
+        Raises:
+            RuntimeError: worker not configured, unreachable or failing.
+        """
+        if not self.base_url:
+            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
+        try:
+            response = requests.post(
+                f"{self.base_url}/video/hls-package",
+                json={"job_id": job_id},
+                timeout=self.HLS_HTTP_TIMEOUT_S,
+            )
+            result = response.json()
+        except (requests.RequestException, ValueError) as e:
+            raise RuntimeError(f"FFmpeg worker /video/hls-package unreachable: {e}") from e
+        if not isinstance(result, dict) or response.status_code != 200 or not result.get("success"):
+            error = result.get("error") if isinstance(result, dict) else None
+            raise RuntimeError(f"FFmpeg /video/hls-package failed: HTTP {response.status_code} {error}")
+        return result
+
 
 def get_ffmpeg_client() -> FFmpegClient:
     """Create a new FFmpeg client instance with current environment variables.
