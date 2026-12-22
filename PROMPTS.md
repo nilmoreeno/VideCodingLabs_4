@@ -504,7 +504,7 @@ Prompt 3:
 > 7. Update PROMPTS.md (my Ex 7 prompts verbatim) and the README Ex 7 row with the PR link. Commit and push to main.
 
 **Agent log:**
-- [Full Claude Code conversation for exercise 7](docs/agent_logs/ex07_ai_pipeline_log.txt)
+- [Full Claude Code conversation for exercise 7](docs/agent_logs/ex07_pipeline_claudecode_log.md)
 
 **Verification:**
 - Reviewer: GitHub Models retirement read in the GitHub docs and confirmed on the endpoint (plain-text
