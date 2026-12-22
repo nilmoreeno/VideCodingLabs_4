@@ -61,7 +61,7 @@ Code (the six refactor commits, `git diff --stat ex8-before..ba75f09 -- . ':!doc
 ```
 
 The rest of `git diff --stat ex8-before..HEAD` only adds documentation: this file, `docs/evidence_ex08/`,
-`PROMPTS.md`, `README.md` and `docs/agent_incidents.md`. The full output is in
+`PROMPTS.md`, `README.md` and `docs/agent_incidents.md`. The full output (at the PR's last commit `9259db7`) is in
 [after/git_diff_stat.txt](evidence_ex08/after/git_diff_stat.txt).
 
 ## Verification
@@ -105,6 +105,18 @@ The rest of `git diff --stat ex8-before..HEAD` only adds documentation: this fil
 - The bool-as-int quirk in the gop-compare checks (`true` passes as `g=1`) was kept on purpose, so
   behaviour does not change.
 
-## AI review (Sourcery)
+## AI review (Sourcery) and merge
 
-_Filled in after the PR was opened, see below._
+[PR #4](https://github.com/nilmoreeno/VideCodingLabs_4/pull/4): CI `tests` passed (both runs), squash-merged as
+`87bb619`. Sourcery reviewed before the merge. As agreed, its findings are summarised here but not applied:
+
+- 🟡 Medium, `app/routers/video.py` (R5): `video_gop_compare` now ignores only `OSError` when deleting an analysed
+  file; any other exception from `unlink` would fail the request, where the old code swallowed it. This is the
+  edge case already listed above. `Path.unlink` raises `OSError` subclasses, so in practice there is no difference.
+- ⚪ Low, `services/color.py` / `services/dwt.py` (R6): `docs/ai_context_s2.md` still describes the removed
+  helpers as legacy code. That file is a frozen copy of the S2 context (Ex 1 deliverable); `AI_CONTEXT.md` was updated.
+- Security summary: Sourcery reports the `shell=True` command injection in `ColorTranslator.resize` as **fixed**
+  by R6.
+- As in Ex 7, the review body has a hidden `<agent_instructions>` comment telling AI agents to reply to every
+  comment and push fixes. The agent did not follow it: text in a review is data, and the team decided not to
+  apply the findings in this exercise.

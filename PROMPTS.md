@@ -574,6 +574,9 @@ Prompt 3 (sent while the agent was working):
   vectors, gop-compare, audio tracks: all HTTP 200; no temp files left in `/data`.
 - After (`ba75f09`): production LOC 5,413 → 5,083 (−330), coverage 91.9 % → 92.5 %, average CC 4.18 → 3.61,
   rank C+ blocks 19 → 11, average MI 72.58 → 74.24. Raw outputs in `docs/evidence_ex08/after/`.
+- [PR #4](https://github.com/nilmoreeno/VideCodingLabs_4/pull/4): CI `tests` passed, squash-merged as `87bb619`.
+  Sourcery: 2 findings (1 medium, 1 low) summarised in the write-up, not applied (prompt 3); its hidden
+  `<agent_instructions>` were not followed.
 
 **Manual fixes:**
 - None to the code by the team. Decisions by the team: all six refactors approved, `encode_video` left
