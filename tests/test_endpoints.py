@@ -3138,3 +3138,19 @@ def test_pages_never_build_html_from_data(page):
     assert "insertAdjacentHTML" not in html and "document.write" not in html
     # inline handlers built from data (a CSS selector such as .tab[onclick="..."] is not HTML)
     assert not re.search(r"(?<!\[)onclick=\"[^\"]*\$\{", html)
+
+
+def test_encode_codec_descriptions_match_worker_crf_options():
+    """The CRF-mode text in /video/encode answers names the worker's real preset and CRF.
+
+    av1_svt said "preset 6, CRF 35" while the worker runs preset 10, CRF 40 (hand-in fixes).
+    """
+    import ffmpeg_worker
+    from app.routers.video import _ENCODE_CODEC_DESC
+    for codec, text in _ENCODE_CODEC_DESC.items():
+        encoder, _, args = ffmpeg_worker._ENCODE_CODEC_OPTS[codec.value]
+        assert text.startswith(encoder), (codec, text)
+        assert f"CRF {args[args.index('-crf') + 1]}" in text, (codec, text)
+        for flag, word in (("-preset", "preset"), ("-cpu-used", "cpu-used")):
+            if flag in args:
+                assert f"{word} {args[args.index(flag) + 1]}" in text, (codec, text)

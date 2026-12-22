@@ -129,7 +129,7 @@ _ENCODE_CODEC_DESC = {
     EncodeCodec.vp9: "libvpx-vp9 (VP9), CRF 30, 1M bitrate, deadline good, cpu-used 2",
     EncodeCodec.hevc: "libx265 (HEVC), preset veryfast, CRF 28, yuv420p",
     EncodeCodec.av1_aom: "libaom-av1 (AV1), cpu-used 4, CRF 35, yuv420p",
-    EncodeCodec.av1_svt: "libsvtav1 (AV1), preset 6, CRF 35, yuv420p",
+    EncodeCodec.av1_svt: "libsvtav1 (AV1), preset 10, CRF 40, yuv420p",
 }
 
 

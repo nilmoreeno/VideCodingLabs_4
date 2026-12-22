@@ -314,6 +314,16 @@ the ex03 OpenCode log. Fixed in this task at the user's request.
 3. `av1_aom` 2-pass options (`-minrate = -maxrate`) were not run in this task either.
 4. Still open from Ex 4: x265 2-pass log `x265_2pass.log` in /data (#4); router
    `_ENCODE_CODEC_DESC` (CRF mode text, #5).
+   *Hand-in fixes (2026-12-22):* `_ENCODE_CODEC_DESC` for av1_svt fixed (preset 10, CRF 40,
+   the worker's real options).
+
+### Known limitations at hand-in (decided 2026-12-22, not fixed)
+- **x265 2-pass stats file:** every HEVC 2-pass encode uses the same `x265_2pass.log` in /data
+  (x265's default name). Two HEVC 2-pass jobs at the same time would overwrite each other's
+  stats; one job at a time is fine. The file is not deleted after the encode.
+- **av1_aom 2-pass:** never run, and it uses unqualified `-minrate`/`-maxrate`, which (as with
+  VP8 before its fix) may also reach the AAC audio encoder. Not used by Ex 3 or the ladder default.
+- **Two concurrent AV1 (SVT) jobs** could hit the worker's 512-PID limit (item 2).
 
 ---
 
