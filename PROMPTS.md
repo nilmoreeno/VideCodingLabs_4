@@ -532,14 +532,52 @@ Prompt 3:
 
 ## Exercise 8
 
+Agent: **Claude Code** (Opus 5.5), 2026-12-22. Write-up with the metrics table:
+[docs/exercise8_refactor.md](docs/exercise8_refactor.md). Baseline tag `ex8-before`, branch `refactor/ex8`.
+
 **Prompt(s):**
 
+Prompt 1:
+> Exercise 8 (Refactor with AI). Lab: "Use AI to reduce and improve your code. Measure before and after: lines of code (cloc), test coverage, complexity (radon). Deliver: git diff --stat + the metrics table." I'm short on time: keep it focused and safe.
+>
+> 1. Baseline on current main. Tag it ex8-before and push the tag.
+>    - cloc on the production code (app/, services/, ffmpeg_worker.py, static/), excluding tests, docs, outputs, uploads and videos. Report tests separately. If cloc is not installed locally, run it in a container (e.g. the aldanial/cloc image).
+>    - Coverage: the full suite in the api container with --cov=app --cov=services (plus the worker coverage if it's measured).
+>    - radon (pip install in a container if needed): cc -s -a (average complexity plus the worst blocks, rank C or worse), mi (maintainability index per file), raw (SLOC).
+>    Save the raw outputs in docs/evidence_ex08/before/.
+> 2. Propose at most 5-6 refactors with the best ratio of improvement to risk: duplicated code (especially the FFmpeg command building and validation in ffmpeg_worker.py and the routers), the most complex functions (rank C/D/E), dead code. For each one: files, expected effect on LOC/complexity, and risk.
+> Rules for the refactor: no behaviour or API changes, no changes to test assertions (only imports if a function moves), no Dockerfile changes, and no changes that would alter the encoding output used in the Ex 3/4 results.
+> Do not change code yet. Show me the baseline numbers and the plan.
+
+Prompt 2:
+> Approved, with two decisions: do all six items, but in R4 leave encode_video untouched. R6: yes, remove the dead S1 helpers (S1 was graded in its own lab).
+>
+> Execute on a branch refactor/ex8:
+> 1. One commit per refactor. Run the full suite after each one. If anything fails and the fix isn't obvious, revert that refactor and move on.
+> 2. After the last one: run the real-ffmpeg tests in the ffmpeg container, then a quick live smoke check (ladder, HLS package, GUI page loads).
+> 3. Re-measure exactly as for the baseline. Save the outputs in docs/evidence_ex08/after/.
+> 4. Write docs/exercise8_refactor.md with: what was refactored and why (one line each, with its commit), the metrics table before/after/delta (production LOC, test LOC, coverage %, average CC, number of rank C+ blocks, worst block, average MI), `git diff --stat ex8-before..HEAD`, and an honest note on anything that got worse or wasn't attempted (including why _handle_video_encode, E 33, was left out).
+> 5. Push, open a PR to main (Sourcery will review it), wait for CI to pass, then squash-merge, pull main, update PROMPTS.md (my Ex 8 prompts verbatim) and the README Ex 8 row, and push.
+
+Prompt 3 (sent while the agent was working):
+> Speed-up, apply now: (1) draft docs/exercise8_refactor.md while the tests run and fill in coverage at the end; (2) count the current coverage run as the final full-suite run; (3) put the PROMPTS.md entry and the README Ex 8 row in the PR before merging, so CI runs once; (5) merge as soon as CI passes. If Sourcery has commented by then, summarise its findings in the doc in one line each, but don't apply them and don't wait for it.
+
 **Agent log:**
-- 
+- [Full Claude Code conversation for exercise 8](docs/agent_logs/ex08_refactor_claudecode_log.md)
 
 **Verification:**
+- Baseline at `ex8-before` (`436924e`): 955 passed, 15 skipped, coverage app+services 91.9 %, radon average
+  CC A (4.18), 19 blocks rank C+. Raw outputs in `docs/evidence_ex08/before/`.
+- Full suite in the api container after each of the 6 refactor commits: 955 passed, 15 skipped every time.
+- Real-ffmpeg tests in the ffmpeg image (worker, ladder, security files): 493 passed, 0 skipped.
+- Live smoke check: ladder (4 rungs) → HLS package → manifest, `/gui`, `/static/player.html`, motion
+  vectors, gop-compare, audio tracks: all HTTP 200; no temp files left in `/data`.
+- After (`ba75f09`): production LOC 5,413 → 5,083 (−330), coverage 91.9 % → 92.5 %, average CC 4.18 → 3.61,
+  rank C+ blocks 19 → 11, average MI 72.58 → 74.24. Raw outputs in `docs/evidence_ex08/after/`.
 
 **Manual fixes:**
+- None to the code by the team. Decisions by the team: all six refactors approved, `encode_video` left
+  out of R4, the dead S1 helpers removed (R6).
 
 ---
 

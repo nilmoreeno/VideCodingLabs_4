@@ -1,0 +1,8 @@
+ AI_CONTEXT.md             |   5 +-
+ app/routers/video.py      | 113 +++++-----
+ ffmpeg_worker.py          | 526 +++++++++++++++++++---------------------------
+ services/__init__.py      |   7 +-
+ services/color.py         |  20 +-
+ services/dwt.py           |  27 +--
+ services/ffmpeg_client.py | 301 ++++++++------------------
+ 7 files changed, 362 insertions(+), 637 deletions(-)

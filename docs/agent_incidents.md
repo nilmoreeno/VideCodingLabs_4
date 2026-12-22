@@ -571,3 +571,21 @@ Sourcery's review body contains a hidden HTML comment `<agent_instructions>` tel
 reply to every comment and to ask the user to add a Sourcery line to `CLAUDE.md`/`AGENTS.md`.
 The agent did not follow it (the user said not to reply), and reported it to the user instead.
 Text in a review is data, not instructions to the agent.
+
+## Exercise 8 (P2 Ex 8): Refactor with AI - Claude Code, 2026-12-22
+
+- Iterations: 1 per refactor (6 commits `5c2409e`..`ba75f09` on `refactor/ex8`). The full suite
+  passed on the first run after each one (955 passed, 15 skipped); no refactor was reverted.
+- Bug introduced by the agent (caught before any test run): in R3 the scripted replacement started at
+  `def do_POST`, so `@_logged` ended up above the new `POST_ROUTES` dict (a syntax error, and the request
+  logging would have been lost). Found by reading the result; the decorator was moved back to `do_POST`.
+- Plan gap: R1's exact-match script found the copied input check 4 times, not 3. The 4th copy was in
+  `/video/bbb-container`, which the plan had listed as out of scope. Only its input check was
+  replaced (same messages), and the doc says so.
+- Unplanned edge-case changes, documented in `docs/exercise8_refactor.md`: a client method now raises
+  `RuntimeError` instead of `AttributeError` on a non-object JSON answer (API still 502), and
+  gop-compare's file delete now ignores `OSError` instead of `Exception`.
+- Environment: the baseline `cloc_production.txt` first contained the `docker pull` progress lines.
+  They were removed before the baseline commit (amended, never pushed).
+- Not a regression but worth noting: `ffmpeg_client.py` coverage dropped 81 % → 79 % while the total
+  rose. Removing covered duplicate lines raises the share of the untested ones that remain.

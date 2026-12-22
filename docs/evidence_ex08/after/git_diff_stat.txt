@@ -1,0 +1,26 @@
+ AI_CONTEXT.md                                         |   5 +-
+ PROMPTS.md                                            |  40 +++-
+ README.md                                             |   2 +-
+ app/routers/video.py                                  | 113 +++++------
+ docs/agent_incidents.md                               |  18 ++
+ docs/evidence_ex08/after/cloc_production.txt          |  33 +++
+ docs/evidence_ex08/after/cloc_production_summary.txt  |   9 +
+ docs/evidence_ex08/after/cloc_tests.txt               |  14 ++
+ docs/evidence_ex08/after/coverage.txt                 |  65 ++++++
+ docs/evidence_ex08/after/git_diff_stat.txt            |  26 +++
+ docs/evidence_ex08/after/git_diff_stat_code.txt       |   8 +
+ docs/evidence_ex08/after/radon.txt                    | 643 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ docs/evidence_ex08/after/realffmpeg_tests.txt         |  24 +++
+ docs/evidence_ex08/after/smoke_live.txt               |  34 ++++
+ docs/evidence_ex08/before/cloc_production.txt         |  33 +++
+ docs/evidence_ex08/before/cloc_production_summary.txt |   9 +
+ docs/evidence_ex08/before/cloc_tests.txt              |  14 ++
+ docs/evidence_ex08/before/coverage.txt                |  65 ++++++
+ docs/evidence_ex08/before/radon.txt                   | 642 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ docs/exercise8_refactor.md                            | 110 ++++++++++
+ ffmpeg_worker.py                                      | 526 ++++++++++++++++++++---------------------------
+ services/__init__.py                                  |   7 +-
+ services/color.py                                     |  20 +-
+ services/dwt.py                                       |  27 +--
+ services/ffmpeg_client.py                             | 301 ++++++++-------------------
+ 25 files changed, 2149 insertions(+), 639 deletions(-)
