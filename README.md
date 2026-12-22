@@ -26,7 +26,7 @@ Put the Big Buck Bunny file in `videos/`. It is in `.gitignore`, along with ever
 
 ## Existing endpoints
 
-Source videos are mounted read-only at `/videos` in both containers (`./videos` on the host) and are referenced by **file name only**. Outputs are written to the shared volume and deleted after they are sent.
+Source videos are mounted read-only at `/videos` in both containers (`./videos` on the host) and are referenced by **file name only**. Outputs are written to the shared volume and deleted after they are sent. Ladder renditions and HLS packages (P2 Ex 4-5) are kept in `./outputs/<job_id>/` (git-ignored).
 
 - `GET /version` – API version and FFmpeg version
 - `GET /video/list` – list available video files
@@ -40,18 +40,28 @@ Source videos are mounted read-only at `/videos` in both containers (`./videos` 
 - `GET /video/gop` / `POST /video/gop-compare` – GOP explorer (S2 Ex 9)
 - `GET /video/audio-tracks` – audio tracks (S2 Ex 10)
 
+## P2 web pages
+
+With the containers running:
+
+- GUI (Ex 6): http://127.0.0.1:8000/gui – upload a video, pick a codec or the ladder, follow progress, play the result
+- HLS player (Ex 5): http://127.0.0.1:8000/static/player.html – plays a packaged ladder (`ladder_<id>`)
+
 ## P2 Exercise status
 
-| Exercise | Topic | Endpoint(s) | Status |
-|----------|-------|-------------|--------|
-| 1 |  |  | ⬜ Todo |
-| 2 |  |  | ⬜ Todo |
-| 3 |  |  | ⬜ Todo |
-| 4 |  |  | ⬜ Todo |
-| 5 |  |  | ⬜ Todo |
-| 6 |  |  | ⬜ Todo |
-| 7 |  |  | ⬜ Todo |
-| 8 |  |  | ⬜ Todo |
-| 9 |  |  | ⬜ Todo |
-| 10 |  |  | ⬜ Todo |
-| Bonus |  |  | ⬜ Todo |
+Prompts, agent logs, verification and manual fixes for every exercise: [PROMPTS.md](PROMPTS.md).
+What the agents got wrong: [docs/agent_incidents.md](docs/agent_incidents.md).
+
+| Exercise | Topic | Endpoint(s) | Deliverables | Status |
+|----------|-------|-------------|--------------|--------|
+| 1 | Level up your agent | `GET /video/codecs` (first task) | [AI_CONTEXT.md](AI_CONTEXT.md), [before/after](docs/agent_setup_changes.md), [S2 copy](docs/ai_context_s2.md), commands in `.opencode/command/` and `.claude/commands/`, [log](docs/agent_logs/ex01_improved_setup_opencode_log.md) | ✅ Done |
+| 2 | Codec converter (VP8/VP9/H.265/AV1) | `POST /video/encode` | [PROMPTS.md, Ex 2](PROMPTS.md), [incidents](docs/agent_incidents.md), [log](docs/agent_logs/ex02_codecs_encode_opencode_log.md) | ✅ Done |
+| 3 | Codec Wars (VMAF) | `POST /video/encode-compare` | [comparison](docs/exercise3_codec_comparison.md), [table](docs/exercise3_codec_table.md), [chart](docs/exercise3_codec_chart.png), [raw data](docs/evidence_ex03/) | 🟡 Trade-off analysis to be written by the team |
+| 4 | Encoding ladder | `POST /video/ladder` | [ladder + justification](docs/exercise4_ladder.md), [evidence](docs/evidence_ex04/) | 🟡 Justification draft, to be reviewed by the team |
+| 5 | HLS + web player | `POST /video/hls-package`, `/static/player.html` | [HLS doc](docs/exercise5_hls.md), [evidence](docs/evidence_ex05/) | 🟡 Player GIF/video missing |
+| 6 | GUI | `GET /gui`, `POST /video/upload`, `/video/job/*`, `GET /video/jobs` | [PROMPTS.md, Ex 6](PROMPTS.md), [log](docs/agent_logs/ex06_gui_opencode_log.md) | 🟡 Upload fix, live check and demo pending |
+| 7 |  |  |  | ⬜ Todo |
+| 8 |  |  |  | ⬜ Todo |
+| 9 |  |  |  | ⬜ Todo |
+| 10 |  |  |  | ⬜ Todo |
+| Bonus |  |  |  | ⬜ Todo |

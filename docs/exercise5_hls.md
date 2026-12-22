@@ -237,8 +237,12 @@ if outputs_dir.is_dir():
 | `docs/evidence_ex05/hls_package_response.json` | Full response from POST /video/hls-package |
 | `docs/evidence_ex05/master_m3u8.txt` | Master playlist content |
 | `docs/evidence_ex05/720p_playlist_m3u8.txt` | 720p rendition playlist content |
-| `docs/screenshots/ex05_player.png` | Screenshot of web player |
-| `docs/screenshots/ex05_hls_playback.png` | Screenshot of video playback in player |
+
+_Hand-in check (2026-12-22): the two screenshots this table listed (`ex05_player.png`,
+`ex05_hls_playback.png`) were never created._
+
+_TODO (human): record the GIF/video of the player switching quality (the lab's Ex 5 deliverable)
+and link it here._
 
 ## Known Limitations / Open Points
 

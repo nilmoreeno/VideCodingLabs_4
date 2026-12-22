@@ -14,8 +14,12 @@ does **today**. Where something is a rule for new work, it says so.
   `GET /version`, `GET /video/list`, `POST /video/resolution`, `POST /video/chroma`,
   `POST /video/chroma/compare`, `GET /video/info`, `POST /video/bbb-container`,
   `GET /video/tracks`, `POST /video/motion-vectors`, `POST /video/yuv-histogram`,
-  `GET /video/gop`, `POST /video/gop-compare`, `GET /video/audio-tracks`, `POST /video/ladder` (P2 Ex 4)
-  (all video routes are in `app/routers/video.py`).
+  `GET /video/gop`, `POST /video/gop-compare`, `GET /video/audio-tracks`,
+  P2: `GET /video/codecs` (Ex 1), `POST /video/encode` (Ex 2), `POST /video/encode-compare` (Ex 3),
+  `POST /video/ladder` (Ex 4), `POST /video/hls-package` + `/static/player.html` (Ex 5),
+  `GET /gui`, `POST /video/upload`, `POST /video/job/encode`, `POST /video/job/ladder`,
+  `GET /video/jobs`, `GET /video/job/{job_id}` (Ex 6; jobs in `services/job_manager.py`)
+  (all video routes are in `app/routers/video.py`; `/gui` is in `app/main.py`).
 - Layout: `app/` (main, `routers/`, `schemas.py`, `limits.py`, `errors.py`),
   `services/` (S1 code + `ffmpeg_client.py`), `ffmpeg_worker.py`, `tests/`.
 
@@ -66,6 +70,10 @@ exactly the files it created, and the router returns the result.
     output `.mp4`, then ffprobe of the output's frames (section 5)
   - `/video/vmaf` – `distorted_file` (`.mp4`/`.webm` in `/data`), `input_video`, `start`, `duration`;
     VMAF with `ffmpeg-vmaf` (section 5)
+  - `GET /codecs` – cached `ffmpeg -encoders/-filters` check at startup, plus `encode_threads`, `cpu_limit`
+  - `/video/encode` – `codec`, optional `bitrate` (2-pass), ladder options (section 5)
+  - `/video/hls-package` – `job_id` (`ladder_<32 hex>`); stream-copy 6 s TS segments of each ladder
+    rung + `master.m3u8` in `OUTPUTS_DIR/<job_id>/hls/` (P2 Ex 5)
 - Every file name goes through `safe_path()`: plain names only, resolved inside
   `DATA_DIR`, symlink escapes rejected. The output extension is fixed by the operation.
 - Every command gets `-protocol_whitelist file -max_pixels 25000000`; image

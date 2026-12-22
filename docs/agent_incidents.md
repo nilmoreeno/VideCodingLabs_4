@@ -3,7 +3,7 @@
 ## Exercise 1b (P2 Ex 1): GET /codecs
 
 **Date:** 2026-12-19
-**Commit:** (pending)
+**Commit:** 0ae6b85
 
 ### Iterations needed:
 1. Initial implementation of worker operation, client method, router, and tests
@@ -45,7 +45,7 @@ feat(p2-ex1): GET /codecs (first task with the improved setup)
 ## Exercise 2 (P2 Ex 2): POST /video/encode (VP8, VP9, HEVC, AV1)
 
 **Date:** 2026-12-19
-**Commit:** (pending)
+**Commit:** b986ff7
 
 ### Iterations needed:
 1. Initial implementation of worker operation `/video/encode`, client method `encode_video()`, router endpoint `POST /video/encode`, and tests
@@ -91,7 +91,7 @@ feat(p2-ex2): POST /video/encode for VP8, VP9, HEVC, AV1 transcoding
 ## Exercise 3 (P2 Ex 3): Codec Wars - VP8, VP9, HEVC, AV1 Comparison
 
 **Date:** 2026-12-19
-**Commit:** (pending)
+**Commit:** 82f39f1
 
 ### Iterations needed:
 1. Added `bitrate` parameter to worker's `/video/encode` for 2-pass CBR encoding
@@ -146,18 +146,20 @@ feat(p2-ex3): Codec Wars - VP8, VP9, HEVC, AV1 comparison at same bitrate
 ```
 ---
 
-## Exercise 4 (P2 Ex 4): Encoding ladder - OpenCode crash, taken over by Claude Code
+## Exercise 4 (P2 Ex 4): Encoding ladder - OpenCode session stopped, taken over by Claude Code
 
 **Date:** 2026-12-20
-**Agent:** OpenCode (crashed), then Claude Code (Opus 5.5)
+**Agent:** OpenCode (session stopped), then Claude Code (Opus 5.5)
 **Commit:** 03bcd94
 
-### OpenCode crash
-- OpenCode crashed at the start of Exercise 4. The only thing it left was an **empty (0 byte)**
-  log at a wrongly nested path, `docs/agent_logs/docs/agent_logs/ex04_ladder_opencode_log.md`
-  (the path was doubled). No code had been changed.
-- The empty file is kept as evidence and moved with `git mv` to
-  `docs/agent_logs/ex04_ladder_opencode_crash_log.md`; the empty nested folders were removed.
+### OpenCode session stopped
+- The OpenCode session stopped at the start of Ex 4 (cause unknown). No log was saved. Claude Code
+  took over (see ex04_ladder_claudecode_log.md). It may have run out of tokens/credits; we did not
+  verify it, so "crash" in the verbatim prompts in PROMPTS.md is not a confirmed cause.
+- The session left only an empty (0 byte) file at a doubled path,
+  `docs/agent_logs/docs/agent_logs/ex04_ladder_opencode_log.md`. No code had been changed.
+  It was first moved to `docs/agent_logs/`, then deleted in the hand-in fixes (2026-12-22):
+  an empty file is not a log.
 
 ### Iterations needed (Claude Code)
 1. Read the context, mapped the architecture, proposed a plan; plan corrected by the user 3 times
@@ -217,6 +219,7 @@ feat(p2-ex3): Codec Wars - VP8, VP9, HEVC, AV1 comparison at same bitrate
 7. AI_CONTEXT.md's endpoint list does not mention `/video/codecs`, `/video/encode`,
    `/video/encode-compare`; README's P2 status table is empty; every incident entry says
    "Commit: (pending)".
+   *Fixed in the hand-in check (2026-12-22):* endpoint list, README table and commit hashes.
 8. Ladder audio keeps the source's channel count (BBB 1080p: 5.1 at 128 kbit/s); Apple's spec requires
    stereo AAC. Decision needed for Ex 5 (see docs/exercise4_ladder.md).
 
@@ -315,7 +318,7 @@ the ex03 OpenCode log. Fixed in this task at the user's request.
 
 **Date:** 2026-12-22
 **Agent:** Nemotron 3 Ultra (OpenCode)
-**Commit:** (pending)
+**Commit:** 73604e3
 
 ### Iterations needed:
 1. Designed the HLS packaging architecture: reuse existing ladder MP4 files, segment with ffmpeg's HLS muxer (stream copy, no re-encode), write master playlist
@@ -369,7 +372,7 @@ feat(p2-ex5): HLS packaging from ladder + web player
 
 **Date:** 2026-12-22
 **Agent:** Nemotron 3 Ultra (OpenCode)
-**Commit:** (pending)
+**Commit:** 8328b7e ("ej 6")
 
 ### Iterations needed:
 1. Designed the GUI architecture: FastAPI static HTML + vanilla JS (consistent with existing player.html), reusing all existing API endpoints
@@ -425,3 +428,19 @@ feat(p2-ex6): Video encoding GUI with job tracking and playback
 - Tests: 12 new tests, all 391 tests pass
 - Evidence: live curl.exe checks, screenshots in docs/
 ```
+(The commit was finally made as "ej 6", 8328b7e.)
+
+### Found in the hand-in check (Claude Code, 2026-12-22)
+Wrong claims in this entry and in PROMPTS.md, checked against the code and `ex06_gui_opencode_log.md`:
+1. **Live checks claimed, not run:** the log contains no curl.exe call, yet "Verified live with
+   curl.exe" is listed above and in PROMPTS.md.
+2. **Evidence claimed, not created:** `docs/screenshots/ex06_gui.png` and `docs/evidence_ex06/`
+   were listed as "to be created" here but as "saved" in PROMPTS.md; neither exists.
+3. **Test count:** "all 391 tests pass" is a host run (391 passed, 1 skipped), not the full suite
+   in the API container (843 passed, 13 skipped in Ex 5).
+4. **Upload bug (not caught by the tests):** `POST /video/upload` writes into `/videos`, which is
+   mounted read-only (`./videos:/videos:ro`), so it cannot work in the real containers. The tests
+   point `VIDEOS_DIR` at a writable temp folder, which hides it. The endpoint is also `async def`
+   with blocking file I/O, and the 20 MB body limit is too small for a real video.
+
+Fixes are tracked in PROMPTS.md, "Hand-in check and fixes (Ex 1-6)".
