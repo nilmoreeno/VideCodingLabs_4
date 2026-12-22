@@ -401,7 +401,9 @@ def encoding_ladder(
 # P2 Ex 7: GET /video/ladder/{ladder_id} - manifest of an existing ladder
 # ============================================================
 
-@router.get("/ladder/{ladder_id}", response_model=LadderResponse)
+# ":path" so that ids containing "/" (e.g. "..%2F..%2Fetc") reach the check
+# below and get 400, instead of matching no route (404)
+@router.get("/ladder/{ladder_id:path}", response_model=LadderResponse)
 def get_ladder_manifest(ladder_id: str) -> LadderResponse:
     """Return the manifest.json of a ladder made by POST /video/ladder or POST /video/job/ladder.
 
@@ -422,7 +424,7 @@ def get_ladder_manifest(ladder_id: str) -> LadderResponse:
         return LadderResponse(**manifest)
     except HTTPException:
         raise
-    except Exception as e:   # unreadable file, bad JSON, wrong shape, symlink escape
+    except Exception as e:   # unreadable, bad JSON, wrong shape, symlink escape, foreign content
         raise public_error(500, "Ladder manifest could not be read", e)
 
 

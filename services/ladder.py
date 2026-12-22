@@ -110,8 +110,9 @@ def read_manifest(outputs_dir: Path, ladder_id: str) -> Optional[Dict[str, Any]]
         The manifest, or None if this ladder has no manifest.
 
     Raises:
-        ValueError: `ladder_id` is not a "ladder_<32 hex>" name, or the
-            manifest resolves outside `outputs_dir` (symlink).
+        ValueError: `ladder_id` is not a "ladder_<32 hex>" name, the manifest
+            resolves outside `outputs_dir` (symlink), or its content does not
+            belong to this ladder (see _check_manifest()).
         OSError, json.JSONDecodeError: the manifest cannot be read or parsed.
     """
     if not valid_ladder_id(ladder_id):
@@ -123,7 +124,32 @@ def read_manifest(outputs_dir: Path, ladder_id: str) -> Optional[Dict[str, Any]]
     # the id cannot contain "/" or "..", but the folder or file could be a symlink
     if not path.resolve().is_relative_to(base):
         raise ValueError("manifest outside the outputs folder")
-    return json.loads(path.read_text(encoding="utf-8"))
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    _check_manifest(manifest, ladder_id)
+    return manifest
+
+
+def _check_manifest(manifest: Any, ladder_id: str) -> None:
+    """Refuse a manifest that run_ladder() could not have written for `ladder_id`.
+
+    run_ladder() writes job_id == folder name and each rung path as
+    "<job_id>/<file name>" (or null for a skipped/failed rung). Anything else
+    (a misplaced manifest, an absolute or "../" path) is never returned.
+
+    Raises:
+        ValueError: the manifest's job_id or a rung path does not match.
+    """
+    if not isinstance(manifest, dict) or manifest.get("job_id") != ladder_id:
+        raise ValueError("manifest job_id does not match the ladder id")
+    prefix = f"{ladder_id}/"
+    for rung in manifest.get("rungs") or []:
+        path = rung.get("path") if isinstance(rung, dict) else None
+        if path is None:
+            continue
+        name = path[len(prefix):] if isinstance(path, str) and path.startswith(prefix) else ""
+        # a plain file name right inside the ladder folder
+        if name in ("", ".", "..") or "/" in name or "\\" in name:
+            raise ValueError("rung path is not inside the ladder folder")
 
 
 def run_ladder(client: Any, video: str, codec: str, start: int, duration: int,

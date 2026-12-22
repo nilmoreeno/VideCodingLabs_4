@@ -205,8 +205,10 @@ so either can delete the other's files in `/data`). Limits: api 1.5 GB / 2 CPU /
   through `on_progress` (for a future background job). Ladder and justification: `docs/exercise4_ladder.md`.
 - `GET /video/ladder/{ladder_id}` (P2 Ex 7): returns that ladder's `manifest.json` as a `LadderResponse`, read in the
   API (no worker call) by `services/ladder.py: read_manifest()`. The id must match `LADDER_ID_RE`
-  (`ladder_<32 lowercase hex>`, same rule as the worker's `OUTPUT_DIR_RE`; `valid_ladder_id()`) → else 400;
-  no manifest → 404; unreadable/malformed manifest or a symlink out of `OUTPUTS_DIR` → generic 500.
+  (`ladder_<32 lowercase hex>`, same rule as the worker's `OUTPUT_DIR_RE`; `valid_ladder_id()`) → else 400
+  (route `{ladder_id:path}`, so ids with an encoded or plain `/` also get 400, not 404);
+  no manifest → 404; unreadable/malformed manifest, a symlink out of `OUTPUTS_DIR`, `job_id` != id, or a
+  rung `path` that is not null or `<ladder_id>/<plain file name>` (`_check_manifest()`) → generic 500.
 - Real-ffmpeg tests (skipped in the API image) run in a throwaway ffmpeg container with the API image's
   site-packages mounted read-only on `PYTHONPATH` (the ffmpeg image has no pytest).
 
