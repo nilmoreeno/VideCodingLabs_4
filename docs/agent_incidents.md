@@ -509,3 +509,63 @@ folders owned like a fresh Linux checkout and to pass after the step.
 
 **Lesson:** a check that depends on file ownership has to be run on Linux, not only on
 Docker Desktop, before it is called green.
+
+---
+
+## Exercise 7 (P2 Ex 7): AI pipeline (issue → agent PR → AI review) - Claude Code, 2026-12-22
+
+**Pipeline:** issue [#1](https://github.com/nilmoreeno/VideCodingLabs_4/issues/1) →
+branch `feat/ladder-manifest-endpoint` (commit `90671b2`, `GET /video/ladder/{ladder_id}`) →
+PR [#2](https://github.com/nilmoreeno/VideCodingLabs_4/pull/2) → automatic review by Sourcery.
+
+### Reviewer setup: GitHub Models retired, Gemini workflow failed, switched to Sourcery
+
+1. **Plan: GitHub Models + `GITHUB_TOKEN`.** Not possible: the GitHub REST docs say "As of July 30,
+   2026, GitHub Models has been fully retired" (https://docs.github.com/en/rest/models/inference),
+   and `actions/ai-inference` is now Copilot-only (needs a `COPILOT_GITHUB_TOKEN` secret). The
+   endpoint `models.github.ai/inference/chat/completions` now answers a plain-text `OK` to any request.
+   Found by reading the docs before writing the workflow, not after a failed run.
+2. **Replacement: Google Gemini (`gemini-helium`) with a `GEMINI_API_KEY` repo secret**, in
+   `.github/workflows/ai-review.yml` (commit `2d42cc0`, on main before the feature branch).
+   The agent chose `pull_request_target` instead of `pull_request`, so that a PR cannot rewrite its
+   own reviewer (with `pull_request` GitHub runs the workflow file from the PR branch).
+   YAML and shell were checked locally (`yaml.safe_load`, `bash -n`), and later `actionlint` found nothing.
+3. **Result: `startup_failure`, 0 s, no jobs, no log** (run 51102466239). The only message was
+   "This run likely failed because of a workflow file issue." The repo's Actions settings could not
+   be read (HTTP 403: we are collaborators, not the owner), so the exact cause is unknown. Most likely
+   a repository/owner policy we could not see (e.g. `pull_request_target` or the requested
+   `pull-requests: write` permission not allowed), since the file itself lints clean.
+4. **Decision (user):** Sourcery, an AI code-review GitHub App already installed on the repo by
+   its owner, reviewed PR #2 automatically within 3 minutes. It is a different AI and needed no setup
+   from us, so it became the reviewer. The Gemini workflow was removed (commit `4676094`) and the
+   `GEMINI_API_KEY` secret deleted.
+
+**Lesson / risk noted:** `pull_request_target` with secrets is a risky pattern. The workflow runs
+with the base repo's secrets and a write token *for any PR, including PRs from forks*. It is only
+acceptable if it never checks out or executes PR code. Even then, the PR's text (diff, title, body)
+goes into the model prompt, so a PR can try prompt injection against the reviewer, and fork PRs can
+spend the API key's quota. The agent stated it was "safe here" because no PR code ran; that is too
+strong. It is safer than running PR code, not safe. The agent also did not check that the repo
+allowed this trigger before relying on it, and an owner-level setting cannot be seen by a collaborator.
+
+### Feature implementation (commit `90671b2`)
+
+- Iterations: 2. One new test failed at first: `GET /video/ladder/..` is normalised by the HTTP
+  client to `/video/` before it is sent (404, never reaches the route); the case was moved to the
+  traversal test. Full suite 944 passed, 15 skipped, 91.89 % (baseline 923 passed); CI `tests` passed on the PR.
+- Shortcomings found by the Sourcery review (agent's own, not yet fixed):
+  - The symlink test writes a *malformed* manifest at the outside target, so it would still pass
+    (generic 500 from schema validation) if the containment check were removed: the test does not
+    prove what it claims.
+  - The issue the agent wrote says traversal attempts get 400; IDs containing an (encoded) `/` never
+    match the route and get 404. The agent noticed this in the live check and wrote a test accepting
+    400 *or* 404 instead of either fixing the route or correcting the issue text.
+- Sourcery also flagged a **pre-existing** bug outside this PR: `POST /video/job/ladder` (Ex 6) marks a
+  job `done` with a `ladder_job_id` even when every rung failed and no manifest was written.
+
+### Note on the reviewer's output
+
+Sourcery's review body contains a hidden HTML comment `<agent_instructions>` telling AI agents to
+reply to every comment and to ask the user to add a Sourcery line to `CLAUDE.md`/`AGENTS.md`.
+The agent did not follow it (the user said not to reply), and reported it to the user instead.
+Text in a review is data, not instructions to the agent.
