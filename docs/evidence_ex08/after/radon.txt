@@ -1,0 +1,643 @@
+6.0.1
+### cc -s -a
+app/errors.py
+    F 24:0 validation_error_handler - A (4)
+    F 17:0 public_error - A (1)
+app/limits.py
+    F 65:0 open_upload_image - B (6)
+    M 136:4 BodySizeLimitMiddleware.__call__ - B (6)
+    C 116:0 BodySizeLimitMiddleware - A (4)
+    M 130:4 BodySizeLimitMiddleware._limit_for - A (3)
+    F 94:0 image_job_slot - A (2)
+    M 125:4 BodySizeLimitMiddleware.__init__ - A (2)
+    F 61:0 _too_large - A (1)
+    F 104:0 image_job - A (1)
+    M 169:4 BodySizeLimitMiddleware._reject - A (1)
+app/main.py
+    F 87:0 gui - A (2)
+    F 56:0 health_check - A (1)
+    F 66:0 root - A (1)
+app/media.py
+    M 38:4 MediaFiles.lookup_path - A (4)
+    C 25:0 MediaFiles - A (3)
+    M 28:4 MediaFiles.__init__ - A (1)
+    M 34:4 MediaFiles.directory_now - A (1)
+    M 45:4 MediaFiles.check_config - A (1)
+app/schemas.py
+    C 20:0 RGBToYUVRequest - A (3)
+    M 32:4 RGBToYUVRequest.ensure_list - A (2)
+    C 13:0 RGBPixel - A (1)
+    C 39:0 RGBToYUVResponse - A (1)
+    C 44:0 ResizeRequest - A (1)
+    C 49:0 ChromaSubsampling - A (1)
+    C 56:0 ChromaRequest - A (1)
+    C 65:0 JPEGEncodeRequest - A (1)
+    C 72:0 JPEGEncodeResponse - A (1)
+    C 80:0 HealthResponse - A (1)
+    C 85:0 VersionResponse - A (1)
+    C 91:0 VideoInfo - A (1)
+    C 97:0 VideoListResponse - A (1)
+    C 102:0 ChromaModeResult - A (1)
+    C 113:0 ChromaCompareResponse - A (1)
+    C 125:0 ProbeContainer - A (1)
+    C 135:0 ProbeVideoStream - A (1)
+    C 156:0 ProbeAudioStream - A (1)
+    C 169:0 VideoInfoResponse - A (1)
+    C 177:0 BattleCompressionResult - A (1)
+    C 185:0 BattleResponse - A (1)
+    C 193:0 TrackInfo - A (1)
+    C 200:0 VideoTracksResponse - A (1)
+    C 207:0 MotionVectorsResponse - A (1)
+    C 215:0 YUVHistogramResponse - A (1)
+    C 223:0 GOPFrameInfo - A (1)
+    C 230:0 GOPInfoResponse - A (1)
+    C 239:0 GOPCompareParams - A (1)
+    C 246:0 GOPCompareResult - A (1)
+    C 261:0 GOPCompareResponse - A (1)
+    C 269:0 AudioTrackInfo - A (1)
+    C 279:0 AudioTracksResponse - A (1)
+    C 286:0 CodecAvailability - A (1)
+    C 297:0 FilterAvailability - A (1)
+    C 303:0 CodecsResponse - A (1)
+    C 309:0 VideoEncodeResponse - A (1)
+    C 318:0 EncodeComparisonResult - A (1)
+    C 339:0 EncodeComparisonResponse - A (1)
+    C 353:0 LadderRungResult - A (1)
+    C 366:0 LadderResponse - A (1)
+    C 380:0 HLSRendition - A (1)
+    C 389:0 HLSPackageResponse - A (1)
+app/routers/battle.py
+    F 16:0 _load_image - A (4)
+    F 35:0 battle - A (4)
+app/routers/color.py
+    F 18:0 rgb_to_yuv - A (5)
+app/routers/image.py
+    F 22:0 _load_image - A (4)
+    F 51:0 resize_image - A (4)
+    F 37:0 _image_to_response - A (2)
+    F 90:0 chroma_subsampling - A (2)
+app/routers/jpeg.py
+    F 17:0 _load_image_grayscale - A (5)
+    F 46:0 _crop_to_multiple_of_8 - A (3)
+    F 60:0 jpeg_encode - A (3)
+app/routers/version.py
+    F 13:0 version - A (2)
+app/routers/video.py
+    F 766:0 _parse_gop_combinations - C (12)
+    F 353:0 encoding_ladder - B (10)
+    F 251:0 encode_compare - B (9)
+    F 1151:0 start_ladder_job - B (9)
+    F 435:0 _target_size - B (8)
+    F 1022:0 upload_video - B (8)
+    F 560:0 compare_chroma - B (6)
+    F 887:0 bbb_container - B (6)
+    F 1004:0 _check_is_video - B (6)
+    F 153:0 encode_video - A (5)
+    F 411:0 get_ladder_manifest - A (5)
+    F 936:0 hls_package - A (5)
+    F 1082:0 start_encode_job - A (5)
+    F 459:0 change_resolution - A (4)
+    F 792:0 video_gop_compare - A (4)
+    F 989:0 _save_upload - A (4)
+    F 515:0 _source_video - A (3)
+    F 95:0 video_codecs - A (2)
+    F 533:0 change_chroma - A (2)
+    F 619:0 video_info - A (2)
+    F 644:0 video_tracks - A (2)
+    F 676:0 video_motion_vectors - A (2)
+    F 714:0 video_yuv_histogram - A (2)
+    F 746:0 video_gop - A (2)
+    F 854:0 video_audio_tracks - A (2)
+    F 976:0 _video_name_taken - A (2)
+    F 1230:0 list_jobs - A (2)
+    F 1238:0 get_job - A (2)
+    F 74:0 _remove_file - A (1)
+    F 79:0 _file_response - A (1)
+    F 89:0 video_list - A (1)
+    C 62:0 ResolutionPreset - A (1)
+    C 115:0 EncodeCodec - A (1)
+    C 203:0 _EncoderInfo - A (1)
+    C 500:0 Subsampling - A (1)
+    C 1066:0 EncodeJobRequest - A (1)
+    C 1071:0 LadderJobRequest - A (1)
+    C 1076:0 JobResponse - A (1)
+services/color.py
+    M 87:4 ColorTranslator.inverse_zigzag - B (7)
+    M 62:4 ColorTranslator.zigzag - B (6)
+    C 15:0 ColorTranslator - A (4)
+    M 115:4 ColorTranslator.RLE - A (3)
+    M 137:4 ColorTranslator.RLE_decoder - A (2)
+    M 153:4 ColorTranslator.RLE_frequencies - A (2)
+    M 18:4 ColorTranslator.__init__ - A (1)
+    M 26:4 ColorTranslator.rgb_to_yuv - A (1)
+    M 44:4 ColorTranslator.yuv_to_rgb - A (1)
+services/dct.py
+    M 35:4 DCTQuantization.DCT - B (7)
+    C 24:0 DCTQuantization - A (3)
+    M 65:4 DCTQuantization.quantization - A (2)
+    M 83:4 DCTQuantization.dequantize - A (2)
+    M 27:4 DCTQuantization.__init__ - A (1)
+    M 54:4 DCTQuantization.inv_DCT - A (1)
+services/dwt.py
+    C 13:0 DWT - A (2)
+    M 16:4 DWT.__init__ - A (1)
+    M 24:4 DWT.encode - A (1)
+    M 36:4 DWT.decode - A (1)
+services/ffmpeg_client.py
+    M 648:4 FFmpegClient.vmaf - C (15)
+    M 574:4 FFmpegClient.encode_video - C (14)
+    M 221:4 FFmpegClient._post_for_output - C (13)
+    M 689:4 FFmpegClient.get_codecs - C (12)
+    F 44:0 list_videos - B (9)
+    M 264:4 FFmpegClient._post_probe - B (9)
+    F 65:0 valid_video_name - B (8)
+    F 81:0 resolve_video - B (8)
+    M 455:4 FFmpegClient.probe_video - B (8)
+    M 139:4 FFmpegClient.ffmpeg_version - B (7)
+    M 752:4 FFmpegClient._find_best_jpeg_quality - B (7)
+    M 800:4 FFmpegClient._find_best_jpeg2000_compression - B (7)
+    M 931:4 FFmpegClient.package_hls - B (7)
+    C 108:0 FFmpegClient - A (5)
+    M 720:4 FFmpegClient._worker_op - A (5)
+    M 855:4 FFmpegClient.battle - A (5)
+    M 111:4 FFmpegClient.__init__ - A (3)
+    M 129:4 FFmpegClient.is_available - A (3)
+    M 308:4 FFmpegClient._cleanup - A (3)
+    M 359:4 FFmpegClient._resize_local - A (3)
+    F 74:0 _resolve_in - A (2)
+    M 300:4 FFmpegClient._load_temp_image - A (2)
+    M 317:4 FFmpegClient.resize - A (2)
+    M 332:4 FFmpegClient._resize_remote - A (2)
+    M 370:4 FFmpegClient.chroma_subsampling - A (2)
+    M 385:4 FFmpegClient._chroma_remote - A (2)
+    M 537:4 FFmpegClient.gop_encode_video - A (2)
+    M 732:4 FFmpegClient._get_file_size - A (2)
+    F 25:0 videos_dir - A (1)
+    F 30:0 uploads_dir - A (1)
+    F 39:0 source_dirs - A (1)
+    F 961:0 get_ffmpeg_client - A (1)
+    C 104:0 WorkerUnavailableError - A (1)
+    M 162:4 FFmpegClient.resize_video - A (1)
+    M 177:4 FFmpegClient.chroma_video - A (1)
+    M 206:4 FFmpegClient.bbb_container - A (1)
+    M 292:4 FFmpegClient._save_temp_image - A (1)
+    M 412:4 FFmpegClient._chroma_local - A (1)
+    M 486:4 FFmpegClient.get_video_tracks - A (1)
+    M 498:4 FFmpegClient.motion_vectors_video - A (1)
+    M 511:4 FFmpegClient.yuv_histogram_video - A (1)
+    M 524:4 FFmpegClient.get_video_gop - A (1)
+    M 556:4 FFmpegClient.get_video_audio_tracks - A (1)
+    M 737:4 FFmpegClient._compute_metrics - A (1)
+services/huffman.py
+    F 62:0 generate_huffman_codes - A (4)
+    F 38:0 build_huffman_tree - A (3)
+    C 11:0 Node - A (2)
+    M 21:4 Node.__init__ - A (1)
+    M 33:4 Node.__lt__ - A (1)
+services/job_manager.py
+    M 52:4 Job.from_dict - B (7)
+    C 28:0 Job - A (5)
+    M 75:4 JobManager._load - A (4)
+    M 121:4 JobManager.update_job - A (4)
+    C 66:0 JobManager - A (3)
+    M 87:4 JobManager._save - A (3)
+    M 138:4 JobManager.set_progress - A (3)
+    M 148:4 JobManager.set_done - A (3)
+    F 182:0 get_job_manager - A (2)
+    M 69:4 JobManager.__init__ - A (2)
+    M 158:4 JobManager.set_failed - A (2)
+    M 168:4 JobManager.delete_job - A (2)
+    M 48:4 Job.to_dict - A (1)
+    M 97:4 JobManager.create_job - A (1)
+    M 111:4 JobManager.get_job - A (1)
+    M 116:4 JobManager.list_jobs - A (1)
+    M 134:4 JobManager.set_running - A (1)
+services/ladder.py
+    F 132:0 _check_manifest - C (12)
+    F 155:0 run_ladder - C (11)
+    F 106:0 read_manifest - A (4)
+    F 78:0 gop_frames - A (3)
+    F 101:0 valid_ladder_id - A (2)
+    F 73:0 target_kbps - A (1)
+    F 96:0 new_job_id - A (1)
+    C 26:0 Rung - A (1)
+services/mini_jpeg.py
+    F 12:0 MiniJPEG - A (3)
+    F 52:0 psnr - A (2)
+services/video_info.py
+    F 41:0 parse_rate - B (9)
+    F 154:0 summarize_probe - B (9)
+    F 67:0 format_level - B (7)
+    F 16:0 to_int - A (5)
+    F 30:0 to_float - A (5)
+    F 143:0 streams_of - A (5)
+    F 89:0 _text - A (4)
+    F 61:0 kbps - A (3)
+    F 96:0 _video_stream - A (2)
+    F 137:0 _is_cover_art - A (2)
+    F 122:0 _audio_stream - A (1)
+ffmpeg_worker.py
+    M 1453:4 FFmpegHandler._handle_video_encode - E (33)
+    M 1738:4 FFmpegHandler._handle_video_hls_package - D (24)
+    F 478:0 _detect_codecs - C (19)
+    M 1632:4 FFmpegHandler._handle_video_vmaf - C (15)
+    F 370:0 _plain_name_in - B (10)
+    M 1181:4 FFmpegHandler._handle_video_gop_encode - B (10)
+    M 791:4 FFmpegHandler._io_paths - B (9)
+    M 1246:4 FFmpegHandler._handle_video_audio_tracks - B (9)
+    M 1294:4 FFmpegHandler._handle_video_bbb_container - B (9)
+    M 677:4 FFmpegHandler._read_json_body - B (8)
+    M 887:4 FFmpegHandler._handle_metrics - B (8)
+    M 999:4 FFmpegHandler._run_probe - B (8)
+    M 1046:4 FFmpegHandler._handle_video_tracks - B (8)
+    M 1349:4 FFmpegHandler._bbb_container_steps - B (8)
+    F 395:0 safe_video_path - B (7)
+    C 613:0 FFmpegHandler - B (7)
+    M 953:4 FFmpegHandler._handle_video_chroma - B (7)
+    M 1396:4 FFmpegHandler._probe_duration_and_audio - B (7)
+    M 1617:4 FFmpegHandler._vmaf_probe - B (7)
+    F 429:0 parse_metric - B (6)
+    F 441:0 parse_vmaf_log - B (6)
+    M 829:4 FFmpegHandler._video_io - B (6)
+    M 1418:4 FFmpegHandler._probe_video - B (6)
+    F 321:0 _gop_args - A (5)
+    F 412:0 safe_output_path - A (5)
+    F 556:0 _frame_stats - A (5)
+    M 775:4 FFmpegHandler._even_size - A (5)
+    M 1884:4 FFmpegHandler._handle_version - A (5)
+    M 1914:4 FFmpegHandler._run_ffmpeg - A (5)
+    M 621:4 FFmpegHandler.do_GET - A (4)
+    M 660:4 FFmpegHandler.do_POST - A (4)
+    M 735:4 FFmpegHandler._handle_chroma - A (4)
+    M 766:4 FFmpegHandler._int_param - A (4)
+    M 918:4 FFmpegHandler._handle_video_resize - A (4)
+    M 1143:4 FFmpegHandler._handle_video_gop - A (4)
+    F 232:0 _encode_threads - A (3)
+    F 256:0 _thread_args - A (3)
+    F 270:0 _cpu_limit - A (3)
+    F 472:0 parse_ffmpeg_version - A (3)
+    F 547:0 _digit_int - A (3)
+    M 712:4 FFmpegHandler._handle_resize - A (3)
+    M 813:4 FFmpegHandler._segment - A (3)
+    M 849:4 FFmpegHandler._source_video - A (3)
+    M 860:4 FFmpegHandler._handle_encode_jpeg - A (3)
+    M 873:4 FFmpegHandler._handle_encode_jpeg2000 - A (3)
+    M 1023:4 FFmpegHandler._handle_video_probe - A (3)
+    M 1073:4 FFmpegHandler._handle_video_motion_vectors - A (3)
+    M 1114:4 FFmpegHandler._handle_video_yuv_histogram - A (3)
+    M 1984:4 FFmpegHandler._send_result - A (3)
+    F 245:0 _merge_param - A (2)
+    F 540:0 get_codecs - A (2)
+    F 96:0 _mp4_output - A (1)
+    F 390:0 safe_path - A (1)
+    F 580:0 _logged - A (1)
+    F 2008:0 run_server - A (1)
+    M 1901:4 FFmpegHandler._handle_codecs - A (1)
+    M 1976:4 FFmpegHandler._send_json - A (1)
+    M 1999:4 FFmpegHandler._send_error - A (1)
+    M 2003:4 FFmpegHandler.log_message - A (1)
+
+275 blocks (classes, functions, methods) analyzed.
+Average complexity: A (3.610909090909091)
+### cc rank C+
+app/routers/video.py
+    F 766:0 _parse_gop_combinations - C (12)
+services/ffmpeg_client.py
+    M 648:4 FFmpegClient.vmaf - C (15)
+    M 574:4 FFmpegClient.encode_video - C (14)
+    M 221:4 FFmpegClient._post_for_output - C (13)
+    M 689:4 FFmpegClient.get_codecs - C (12)
+services/ladder.py
+    F 132:0 _check_manifest - C (12)
+    F 155:0 run_ladder - C (11)
+ffmpeg_worker.py
+    M 1453:4 FFmpegHandler._handle_video_encode - E (33)
+    M 1738:4 FFmpegHandler._handle_video_hls_package - D (24)
+    F 478:0 _detect_codecs - C (19)
+    M 1632:4 FFmpegHandler._handle_video_vmaf - C (15)
+### mi -s
+app/errors.py - A (93.40)
+app/limits.py - A (64.14)
+app/main.py - A (81.24)
+app/media.py - A (100.00)
+app/schemas.py - A (100.00)
+app/__init__.py - A (100.00)
+app/routers/battle.py - A (87.33)
+app/routers/color.py - A (94.03)
+app/routers/image.py - A (76.05)
+app/routers/jpeg.py - A (74.65)
+app/routers/version.py - A (100.00)
+app/routers/video.py - A (29.86)
+app/routers/__init__.py - A (100.00)
+services/color.py - A (59.88)
+services/dct.py - A (71.94)
+services/dwt.py - A (100.00)
+services/ffmpeg_client.py - A (22.46)
+services/huffman.py - A (74.82)
+services/job_manager.py - A (54.22)
+services/ladder.py - A (61.64)
+services/mini_jpeg.py - A (77.68)
+services/video_info.py - A (58.44)
+services/__init__.py - A (100.00)
+ffmpeg_worker.py - C (0.00)
+### raw -s
+app/errors.py
+    LOC: 32
+    LLOC: 17
+    SLOC: 14
+    Comments: 0
+    Single comments: 1
+    Multi: 9
+    Blank: 8
+    - Comment Stats
+        (C % L): 0%
+        (C % S): 0%
+        (C + M % L): 28%
+app/limits.py
+    LOC: 175
+    LLOC: 102
+    SLOC: 98
+    Comments: 26
+    Single comments: 21
+    Multi: 26
+    Blank: 30
+    - Comment Stats
+        (C % L): 15%
+        (C % S): 27%
+        (C + M % L): 30%
+app/main.py
+    LOC: 93
+    LLOC: 43
+    SLOC: 58
+    Comments: 11
+    Single comments: 13
+    Multi: 7
+    Blank: 15
+    - Comment Stats
+        (C % L): 12%
+        (C % S): 19%
+        (C + M % L): 19%
+app/media.py
+    LOC: 47
+    LLOC: 21
+    SLOC: 16
+    Comments: 1
+    Single comments: 5
+    Multi: 16
+    Blank: 10
+    - Comment Stats
+        (C % L): 2%
+        (C % S): 6%
+        (C + M % L): 36%
+app/schemas.py
+    LOC: 393
+    LLOC: 486
+    SLOC: 258
+    Comments: 3
+    Single comments: 44
+    Multi: 6
+    Blank: 85
+    - Comment Stats
+        (C % L): 1%
+        (C % S): 1%
+        (C + M % L): 2%
+app/__init__.py
+    LOC: 1
+    LLOC: 1
+    SLOC: 0
+    Comments: 0
+    Single comments: 1
+    Multi: 0
+    Blank: 0
+    - Comment Stats
+        (C % L): 0%
+        (C % S): 0%
+        (C + M % L): 0%
+app/routers/battle.py
+    LOC: 70
+    LLOC: 34
+    SLOC: 37
+    Comments: 7
+    Single comments: 8
+    Multi: 12
+    Blank: 13
+    - Comment Stats
+        (C % L): 10%
+        (C % S): 19%
+        (C + M % L): 27%
+app/routers/color.py
+    LOC: 59
+    LLOC: 24
+    SLOC: 27
+    Comments: 7
+    Single comments: 7
+    Multi: 11
+    Blank: 14
+    - Comment Stats
+        (C % L): 12%
+        (C % S): 26%
+        (C + M % L): 31%
+app/routers/image.py
+    LOC: 120
+    LLOC: 58
+    SLOC: 59
+    Comments: 11
+    Single comments: 13
+    Multi: 25
+    Blank: 23
+    - Comment Stats
+        (C % L): 9%
+        (C % S): 19%
+        (C + M % L): 30%
+app/routers/jpeg.py
+    LOC: 101
+    LLOC: 48
+    SLOC: 53
+    Comments: 14
+    Single comments: 16
+    Multi: 12
+    Blank: 20
+    - Comment Stats
+        (C % L): 14%
+        (C % S): 26%
+        (C + M % L): 26%
+app/routers/version.py
+    LOC: 26
+    LLOC: 14
+    SLOC: 13
+    Comments: 2
+    Single comments: 3
+    Multi: 5
+    Blank: 5
+    - Comment Stats
+        (C % L): 8%
+        (C % S): 15%
+        (C + M % L): 27%
+app/routers/video.py
+    LOC: 1244
+    LLOC: 560
+    SLOC: 778
+    Comments: 96
+    Single comments: 103
+    Multi: 167
+    Blank: 196
+    - Comment Stats
+        (C % L): 8%
+        (C % S): 12%
+        (C + M % L): 21%
+app/routers/__init__.py
+    LOC: 4
+    LLOC: 3
+    SLOC: 2
+    Comments: 0
+    Single comments: 1
+    Multi: 0
+    Blank: 1
+    - Comment Stats
+        (C % L): 0%
+        (C % S): 0%
+        (C + M % L): 0%
+services/color.py
+    LOC: 169
+    LLOC: 96
+    SLOC: 80
+    Comments: 16
+    Single comments: 6
+    Multi: 51
+    Blank: 32
+    - Comment Stats
+        (C % L): 9%
+        (C % S): 20%
+        (C + M % L): 40%
+services/dct.py
+    LOC: 99
+    LLOC: 40
+    SLOC: 44
+    Comments: 1
+    Single comments: 2
+    Multi: 33
+    Blank: 20
+    - Comment Stats
+        (C % L): 1%
+        (C % S): 2%
+        (C + M % L): 34%
+services/dwt.py
+    LOC: 49
+    LLOC: 16
+    SLOC: 11
+    Comments: 0
+    Single comments: 1
+    Multi: 25
+    Blank: 12
+    - Comment Stats
+        (C % L): 0%
+        (C % S): 0%
+        (C + M % L): 51%
+services/ffmpeg_client.py
+    LOC: 967
+    LLOC: 513
+    SLOC: 534
+    Comments: 50
+    Single comments: 61
+    Multi: 213
+    Blank: 159
+    - Comment Stats
+        (C % L): 5%
+        (C % S): 9%
+        (C + M % L): 27%
+services/huffman.py
+    LOC: 80
+    LLOC: 35
+    SLOC: 29
+    Comments: 0
+    Single comments: 1
+    Multi: 33
+    Blank: 17
+    - Comment Stats
+        (C % L): 0%
+        (C % S): 0%
+        (C + M % L): 41%
+services/job_manager.py
+    LOC: 187
+    LLOC: 159
+    SLOC: 129
+    Comments: 11
+    Single comments: 20
+    Multi: 12
+    Blank: 26
+    - Comment Stats
+        (C % L): 6%
+        (C % S): 9%
+        (C + M % L): 12%
+services/ladder.py
+    LOC: 229
+    LLOC: 105
+    SLOC: 121
+    Comments: 20
+    Single comments: 21
+    Multi: 48
+    Blank: 39
+    - Comment Stats
+        (C % L): 9%
+        (C % S): 17%
+        (C + M % L): 30%
+services/mini_jpeg.py
+    LOC: 65
+    LLOC: 29
+    SLOC: 26
+    Comments: 3
+    Single comments: 2
+    Multi: 23
+    Blank: 14
+    - Comment Stats
+        (C % L): 5%
+        (C % S): 12%
+        (C + M % L): 40%
+services/video_info.py
+    LOC: 183
+    LLOC: 92
+    SLOC: 114
+    Comments: 6
+    Single comments: 8
+    Multi: 31
+    Blank: 30
+    - Comment Stats
+        (C % L): 3%
+        (C % S): 5%
+        (C + M % L): 20%
+services/__init__.py
+    LOC: 30
+    LLOC: 8
+    SLOC: 19
+    Comments: 0
+    Single comments: 0
+    Multi: 9
+    Blank: 2
+    - Comment Stats
+        (C % L): 0%
+        (C % S): 0%
+        (C + M % L): 30%
+ffmpeg_worker.py
+    LOC: 2021
+    LLOC: 1118
+    SLOC: 1342
+    Comments: 262
+    Single comments: 237
+    Multi: 232
+    Blank: 210
+    - Comment Stats
+        (C % L): 13%
+        (C % S): 20%
+        (C + M % L): 24%
+** Total **
+    LOC: 6444
+    LLOC: 3622
+    SLOC: 3862
+    Comments: 547
+    Single comments: 595
+    Multi: 1006
+    Blank: 981
+    - Comment Stats
+        (C % L): 8%
+        (C % S): 14%
+        (C + M % L): 24%

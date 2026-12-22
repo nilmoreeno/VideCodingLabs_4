@@ -1,0 +1,24 @@
+ffmpeg version 5.1.9-0+deb12u1 Copyright (c) 2000-2026 the FFmpeg developers
+Python 3.11.2
+........................................................................ [ 14%]
+........................................................................ [ 29%]
+........................................................................ [ 43%]
+........................................................................ [ 58%]
+........................................................................ [ 73%]
+........................................................................ [ 87%]
+.............................................................            [100%]
+=============================== warnings summary ===============================
+../sp/fastapi/testclient.py:1
+  /sp/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_security.py::test_decompression_bomb_refused[5001-5000-/image/resize-params0]
+tests/test_security.py::test_decompression_bomb_refused[5001-5000-/image/chroma-params1]
+tests/test_security.py::test_decompression_bomb_refused[5001-5000-/jpeg/encode-params2]
+tests/test_security.py::test_decompression_bomb_refused[5001-5000-/battle-params3]
+tests/test_security.py::test_pillow_limit_lowered_and_over_limit_refused
+  /sp/PIL/Image.py:3593: DecompressionBombWarning: Image size (25005000 pixels) exceeds limit of 25000000 pixels, could be decompression bomb DOS attack.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+493 passed, 6 warnings in 180.99s (0:03:00)

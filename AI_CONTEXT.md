@@ -50,9 +50,8 @@ exactly the files it created, and the router returns the result.
 ## 3. How we call FFmpeg
 
 - **Only through the worker.** The API image has no ffmpeg binary. (The old S1
-  helpers `services/color.py: ColorTranslator.resize` and `services/dwt.py:
-  ffmpeg_metric` shell out to ffmpeg with `shell=True`; they are legacy, not used
-  by the API, and must not be used or copied.)
+  `shell=True` helpers `ColorTranslator.resize` and `dwt.ffmpeg_metric` were
+  removed in P2 Ex 8; never reintroduce `subprocess` calls in the API.)
 - Worker operations today (all `POST`, JSON body; plus `GET/POST /health`):
   - `/resize` – `scale` int 1..16384, output `.png`
   - `/chroma` – `subsampling` in `4:4:4 | 4:2:2 | 4:2:0`, output `.png`

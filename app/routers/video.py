@@ -76,6 +76,15 @@ def _remove_file(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+def _file_response(path: Path, filename: str, media_type: str = "video/mp4") -> FileResponse:
+    """Send a temporary output as a download and delete it afterwards.
+
+    P2 Ex 8: the same FileResponse(...) block was repeated in 6 routes.
+    """
+    return FileResponse(path, media_type=media_type, filename=filename,
+                        background=BackgroundTask(_remove_file, path))
+
+
 @router.get("/list", response_model=VideoListResponse)
 def video_list() -> VideoListResponse:
     """List the source videos that can be passed as `video` to other endpoints."""
@@ -178,12 +187,7 @@ def encode_video(
 
     ext = _ENCODE_CODEC_EXT[codec]
     media_type = "video/webm" if ext == ".webm" else "video/mp4"
-    return FileResponse(
-        output_path,
-        media_type=media_type,
-        filename=f"{source.stem}_{codec.value}{ext}",
-        background=BackgroundTask(_remove_file, output_path),
-    )
+    return _file_response(output_path, f"{source.stem}_{codec.value}{ext}", media_type=media_type)
 
 
 # ============================================================
@@ -486,12 +490,7 @@ def change_resolution(
     except Exception as e:
         raise public_error(502, "Video processing failed", e)
 
-    return FileResponse(
-        output_path,
-        media_type="video/mp4",
-        filename=f"{source.stem}_{out_width}x{out_height}.mp4",
-        background=BackgroundTask(_remove_file, output_path),
-    )
+    return _file_response(output_path, f"{source.stem}_{out_width}x{out_height}.mp4")
 
 
 # ============================================================
@@ -553,12 +552,7 @@ def change_chroma(
         raise public_error(502, "Video processing failed", e)
 
     tag = subsampling.value.replace(":", "")
-    return FileResponse(
-        output_path,
-        media_type="video/mp4",
-        filename=f"{source.stem}_{tag}.mp4",
-        background=BackgroundTask(_remove_file, output_path),
-    )
+    return _file_response(output_path, f"{source.stem}_{tag}.mp4")
 
 
 @router.post("/chroma/compare", response_model=ChromaCompareResponse)
@@ -699,12 +693,7 @@ def video_motion_vectors(
     except Exception as e:
         raise public_error(502, "Video motion vectors failed", e)
 
-    return FileResponse(
-        output_path,
-        media_type="video/mp4",
-        filename=f"{source.stem}_mv_{start}s_{duration}s.mp4",
-        background=BackgroundTask(_remove_file, output_path),
-    )
+    return _file_response(output_path, f"{source.stem}_mv_{start}s_{duration}s.mp4")
 
 
 # ============================================================
@@ -742,12 +731,7 @@ def video_yuv_histogram(
     except Exception as e:
         raise public_error(502, "Video YUV histogram failed", e)
 
-    return FileResponse(
-        output_path,
-        media_type="video/mp4",
-        filename=f"{source.stem}_yuv_hist_{start}s_{duration}s.mp4",
-        background=BackgroundTask(_remove_file, output_path),
-    )
+    return _file_response(output_path, f"{source.stem}_yuv_hist_{start}s_{duration}s.mp4")
 
 
 # ============================================================
@@ -779,6 +763,30 @@ def video_gop(
     return GOPInfoResponse(filename=source.name, **gop_data)
 
 
+def _parse_gop_combinations(combinations: str) -> list:
+    """Parse POST /video/gop-compare's `combinations` JSON; 400 if invalid.
+
+    Each item needs an int `g` (1-300) and an int `bf` (0-16); `label` is optional.
+    P2 Ex 8: moved out of video_gop_compare (same checks and messages).
+    """
+    try:
+        combos = json.loads(combinations)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "combinations must be valid JSON array")
+    if not isinstance(combos, list) or len(combos) == 0:
+        raise HTTPException(400, "combinations must be a non-empty array")
+    for combo in combos:
+        if not isinstance(combo, dict) or "g" not in combo or "bf" not in combo:
+            raise HTTPException(400, "each combination must have 'g' and 'bf'")
+        g = combo["g"]
+        bf = combo["bf"]
+        if not isinstance(g, int) or not (1 <= g <= 300):
+            raise HTTPException(400, "g must be integer 1-300")
+        if not isinstance(bf, int) or not (0 <= bf <= 16):
+            raise HTTPException(400, "bf must be integer 0-16")
+    return combos
+
+
 @router.post("/gop-compare", response_model=GOPCompareResponse)
 @image_job
 def video_gop_compare(
@@ -797,50 +805,28 @@ def video_gop_compare(
     for frame type counts, pattern, average frame sizes, and total size.
     """
     source = _source_video(video)
-    try:
-        combos = json.loads(combinations)
-    except json.JSONDecodeError:
-        raise HTTPException(400, "combinations must be valid JSON array")
-
-    if not isinstance(combos, list) or len(combos) == 0:
-        raise HTTPException(400, "combinations must be a non-empty array")
-
-    # Validate each combination
-    for combo in combos:
-        if not isinstance(combo, dict) or "g" not in combo or "bf" not in combo:
-            raise HTTPException(400, "each combination must have 'g' and 'bf'")
-        g = combo.get("g")
-        bf = combo.get("bf")
-        if not isinstance(g, int) or not (1 <= g <= 300):
-            raise HTTPException(400, "g must be integer 1-300")
-        if not isinstance(bf, int) or not (0 <= bf <= 16):
-            raise HTTPException(400, "bf must be integer 0-16")
-
+    combos = _parse_gop_combinations(combinations)
     client = get_ffmpeg_client()
     results = []
 
     for combo in combos:
         g = combo["g"]
         bf = combo["bf"]
-        label = combo.get("label")
         try:
             output_path, gop_result = client.gop_encode_video(source.name, g, bf, start, duration)
         except Exception as e:
+            # the client already deleted its output on failure
             raise public_error(502, f"Video GOP encode failed for g={g}, bf={bf}", e)
-        finally:
-            # The client returns the path but we don't need to keep the file for comparison
-            # It will be cleaned up by the client's _cleanup on error, but on success
-            # we should remove it since we only need the analysis data
-            if 'output_path' in locals() and output_path.exists():
-                try:
-                    output_path.unlink()
-                except Exception:
-                    pass
+        # Only the analysis is kept, not the encoded file
+        try:
+            output_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
         result = GOPCompareResult(
             g=g,
             bf=bf,
-            label=label,
+            label=combo.get("label"),
             total_frames=gop_result["total_frames"],
             counts=gop_result["counts"],
             gop_pattern_sample=gop_result["gop_pattern_sample"],
@@ -938,12 +924,7 @@ def bbb_container(
     except Exception as e:
         raise public_error(502, "Video processing failed", e)
 
-    return FileResponse(
-        output_path,
-        media_type="video/mp4",
-        filename=f"{source.stem}_{start}s_20s_4tracks.mp4",
-        background=BackgroundTask(_remove_file, output_path),
-    )
+    return _file_response(output_path, f"{source.stem}_{start}s_20s_4tracks.mp4")
 
 
 # ============================================================

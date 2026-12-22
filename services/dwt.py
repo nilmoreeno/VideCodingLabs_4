@@ -2,9 +2,10 @@
 
 This module provides:
 - DWT: Encode/decode grayscale image using PyWavelets DWT
-- ffmpeg_metric: Compute PSNR/SSIM using FFmpeg filters
+
+P2 Ex 8: the S1 helper ffmpeg_metric (ffmpeg with shell=True, unused) was
+removed; PSNR/SSIM run in the worker's fixed /metrics operation.
 """
-import subprocess
 import numpy as np
 import pywt
 
@@ -46,23 +47,3 @@ class DWT:
         """
         image = pywt.idwt2((LL, (LH, HL, HH)), self.wavelet)
         return np.clip(np.round(image), 0, 255).astype(np.uint8)
-
-
-def ffmpeg_metric(metric, compressed, original):
-    """Run the FFmpeg psnr or ssim filter and return its average value.
-
-    Args:
-        metric: "psnr" or "ssim".
-        compressed: Path to compressed image.
-        original: Path to original image.
-
-    Returns:
-        float: Average metric value, or None if parsing fails.
-    """
-    cmd = f"ffmpeg -i {compressed} -i {original} -lavfi {metric} -f null -"
-    res = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    key = "average:" if metric == "psnr" else "All:"
-    for line in res.stderr.splitlines():
-        if "Parsed_" + metric in line:
-            return float(line.split(key)[1].split()[0])
-    return None

@@ -1,0 +1,33 @@
+github.com/AlDanial/cloc v 2.12  T=0.37 s (69.9 files/s, 20952.8 lines/s)
+---------------------------------------------------------------------------------------
+File                                     blank        comment           code
+---------------------------------------------------------------------------------------
+ffmpeg_worker.py                           210            490           1321
+static/gui.html                             73              5            875
+app/routers/video.py                       196            270            778
+services/ffmpeg_client.py                  159            274            534
+static/player.html                          29              0            370
+app/schemas.py                              85             50            258
+services/job_manager.py                     26             32            129
+services/ladder.py                          39             70            120
+services/video_info.py                      30             41            112
+app/limits.py                               30             47             98
+services/color.py                           32             57             80
+app/routers/image.py                        23             38             59
+app/main.py                                 15             20             58
+app/routers/jpeg.py                         20             28             53
+services/dct.py                             20             35             44
+app/routers/battle.py                       13             20             37
+services/huffman.py                         17             34             29
+app/routers/color.py                        14             18             27
+services/mini_jpeg.py                       14             25             26
+services/__init__.py                         2              9             19
+app/media.py                                10             21             16
+app/errors.py                                8             10             14
+app/routers/version.py                       5              8             13
+services/dwt.py                             12             26             11
+app/routers/__init__.py                      1              1              2
+app/__init__.py                              0              1              0
+---------------------------------------------------------------------------------------
+SUM:                                      1083           1630           5083
+---------------------------------------------------------------------------------------

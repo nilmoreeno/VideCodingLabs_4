@@ -2,12 +2,13 @@
 
 This module provides the ColorTranslator class for:
 - RGB ↔ YUV conversion (BT.601 coefficients)
-- Image resizing via FFmpeg
 - Zigzag scanning for DCT coefficients
 - Run-length encoding (RLE) and decoding
 - RLE frequency computation for Huffman coding
+
+P2 Ex 8: the S1 resize helper (ffmpeg with shell=True, unused) was removed;
+resizing runs in the worker's fixed /resize operation.
 """
-import subprocess
 import numpy as np
 
 
@@ -57,21 +58,6 @@ class ColorTranslator:
 
         picture_rgb = np.dstack((R, G, B))
         return np.clip(np.round(picture_rgb), 0, 255).astype(np.uint8)
-
-    def resize(self, scale, img_path, exit_path):
-        """Downscale image by factor using FFmpeg (bicubic by default).
-
-        Args:
-            scale: Integer downscale factor (e.g., 8 for 1/8 size).
-            img_path: Path to input image.
-            exit_path: Directory for output image.
-        """
-        cmd = (
-            f'ffmpeg -y -i {img_path} '
-            f'-vf "scale=iw/{scale}:ih/{scale}" '
-            f'"{exit_path}/image_scaled_by_{scale}.jpg"'
-        )
-        subprocess.run(cmd, check=True, shell=True)
 
     def zigzag(self, matrix):
         """Zigzag scan 8x8 matrix -> list of 64 values (low-to-high frequency order).
