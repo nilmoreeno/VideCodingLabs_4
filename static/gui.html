@@ -395,13 +395,15 @@
                 <h2>Video / HLS Player</h2>
                 <div class="form-group">
                     <label for="playerJobId">Ladder Job ID (for HLS) or Video File</label>
-                    <input type="text" id="playerJobId" placeholder="e.g., ladder_a1b2c3d4... or video.mp4" />
+                    <input type="text" id="playerJobId" placeholder="e.g., ladder_a1b2c3d4..., ladder_a1b2c3d4.../720p_h264.mp4, job_.../out.mp4 or video.mp4" />
                 </div>
                 <div class="form-row">
                     <button onclick="loadPlayer()">Load in Player</button>
                     <button class="secondary" onclick="openPlayerPage()">Open Full Player Page</button>
                 </div>
                 <div id="playerStatus"></div>
+                <!-- One MP4 button per ladder rendition (filled from the ladder's manifest.json) -->
+                <div class="rendition-list" id="ladderMp4List"></div>
 
                 <div id="videoPlayerSection" class="video-section">
                     <div class="quality-selector">
@@ -678,8 +680,9 @@
             playerRenditionList.innerHTML = '';
             videoPlayerSection.classList.remove('visible');
 
-            if (jobId.startsWith('ladder_')) {
-                // Load HLS from ladder job
+            if (/^ladder_[0-9a-f]{32}$/.test(jobId)) {
+                // A ladder job ID alone: load its HLS package. A path such as
+                // ladder_<id>/720p_h264.mp4 is one rendition, played directly.
                 await loadHLSFromJob(jobId);
             } else {
                 // Try to play as direct video file
@@ -690,29 +693,13 @@
         async function loadHLSFromJob(jobId) {
             showStatus('playerStatus', 'Loading HLS package...');
             try {
-                // First check if HLS is already packaged
-                const resp = await fetch(`/video/hls-package`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ job_id: jobId })
-                });
+                // POST /video/hls-package takes job_id as a query parameter (as in
+                // static/player.html); it (re)packages the ladder and returns the
+                // master playlist path, served read-only under /outputs/.
+                const resp = await fetch(`/video/hls-package?job_id=${encodeURIComponent(jobId)}`,
+                                         { method: 'POST' });
                 const data = await resp.json();
-                if (!resp.ok) {
-                    // HLS not packaged yet, try to package it
-                    if (resp.status === 404) {
-                        showStatus('playerStatus', 'HLS not packaged yet. Packaging now...');
-                        const pkgResp = await fetch(`/video/hls-package`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ job_id: jobId })
-                        });
-                        const pkgData = await pkgResp.json();
-                        if (!pkgResp.ok) throw new Error(pkgData.detail || `HTTP ${pkgResp.status}`);
-                        await initHLSPlayer(jobId, pkgData);
-                        return;
-                    }
-                    throw new Error(data.detail || `HTTP ${resp.status}`);
-                }
+                if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
                 await initHLSPlayer(jobId, data);
             } catch (err) {
                 showStatus('playerStatus', `Failed to load HLS: ${err.message}`, true);
@@ -798,14 +785,15 @@
         async function playDirectVideo(filename) {
             showStatus('playerStatus', 'Loading video...');
             try {
-                // Check if file exists in outputs or videos
-                let videoUrl = `/outputs/${filename}`;
-                let resp = await fetch(videoUrl, { method: 'HEAD' });
-                if (!resp.ok) {
-                    videoUrl = `/videos/${filename}`;
-                    resp = await fetch(videoUrl, { method: 'HEAD' });
-                    if (!resp.ok) throw new Error('Video file not found');
+                // Results are served read-only from /outputs/ (job results, ladder
+                // renditions) and /uploads/ (uploaded videos); /videos is not served.
+                const urlPath = filename.split('/').map(encodeURIComponent).join('/');
+                let videoUrl = null;
+                for (const base of ['/outputs/', '/uploads/']) {
+                    const resp = await fetch(base + urlPath, { method: 'HEAD' });
+                    if (resp.ok) { videoUrl = base + urlPath; break; }
                 }
+                if (!videoUrl) throw new Error('Video file not found in outputs or uploads');
 
                 playerVideo.src = videoUrl;
                 playerVideo.addEventListener('loadedmetadata', () => {
@@ -825,6 +813,29 @@
             document.getElementById('playerJobId').value = jobId;
             showTab('player');
             await loadPlayer();
+            await listLadderRenditions(jobId);
+        }
+
+        // One button per rendition MP4 of a ladder, read from the manifest that
+        // POST /video/ladder writes to /outputs/<ladder_id>/manifest.json.
+        // Buttons are built with textContent (names never go through innerHTML).
+        async function listLadderRenditions(ladderId) {
+            const list = document.getElementById('ladderMp4List');
+            list.replaceChildren();
+            try {
+                const resp = await fetch(`/outputs/${encodeURIComponent(ladderId)}/manifest.json`);
+                if (!resp.ok) return;
+                const manifest = await resp.json();
+                (manifest.rungs || []).filter(r => r.status === 'done' && r.path).forEach(r => {
+                    const btn = document.createElement('button');
+                    btn.className = 'rendition-btn';
+                    btn.textContent = `${r.name} MP4`;
+                    btn.onclick = () => playVideoFile(r.path);
+                    list.appendChild(btn);
+                });
+            } catch (err) {
+                showStatus('playerStatus', `Could not list the renditions: ${err.message}`, true);
+            }
         }
 
         async function playVideoFile(filename) {

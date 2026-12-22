@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.errors import validation_error_handler
+from app.media import MediaFiles
 from app.limits import (BodySizeLimitMiddleware, MAX_JSON_BODY_BYTES, MAX_REQUEST_BYTES,
                         MAX_VIDEO_UPLOAD_REQUEST_BYTES)
 # Import routers
@@ -44,10 +45,11 @@ static_dir = Path(__file__).parent.parent / "static"
 if static_dir.is_dir():
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
-# Serve outputs directory for HLS segments and playlists (P2 Ex 5)
-outputs_dir = Path("/outputs")
-if outputs_dir.is_dir():
-    app.mount("/outputs", StaticFiles(directory=outputs_dir), name="outputs")
+# Read-only results for the Ex 5 player and the Ex 6 GUI: ./outputs (ladder
+# renditions, HLS, job results) and ./uploads. No listing, no traversal, no
+# hidden files (app/media.py); /videos and /data are not served.
+app.mount("/outputs", MediaFiles("OUTPUTS_DIR", "/outputs"), name="outputs")
+app.mount("/uploads", MediaFiles("UPLOADS_DIR", "/uploads"), name="uploads")
 
 
 @app.get("/health", tags=["health"])

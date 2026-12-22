@@ -2908,3 +2908,107 @@ def test_get_job_not_found(videos):
     """GET /video/job/{job_id} returns 404 for unknown job."""
     response = client.get("/video/job/nonexistent")
     assert response.status_code == 404
+
+
+# ============================================================
+# P2 Ex 5-6: read-only results (/outputs, /uploads) for the player and GUI
+# ============================================================
+
+@pytest.fixture
+def media_dirs(tmp_path, monkeypatch):
+    """Fake ./outputs and ./uploads with a result of each kind, plus secrets around them."""
+    outputs = tmp_path / "outputs"
+    uploads = tmp_path / "uploads"            # UPLOADS_DIR already points here (conftest)
+    ladder = outputs / ("ladder_" + "a" * 32)
+    (ladder / "hls" / "720p").mkdir(parents=True)
+    (ladder / "720p_h264.mp4").write_bytes(b"rendition-bytes")
+    (ladder / "hls" / "master.m3u8").write_text("#EXTM3U\n")
+    (ladder / "hls" / "720p" / "segment_000.ts").write_bytes(b"ts")
+    (outputs / "job_0123456789ab").mkdir()
+    (outputs / "job_0123456789ab" / "out.webm").write_bytes(b"webm-bytes")
+    uploads.mkdir()
+    (uploads / "mine.mp4").write_bytes(b"0123456789")
+    (uploads / ".upload_deadbeef.mp4").write_bytes(b"in progress")
+    (uploads / ".gitkeep").write_bytes(b"")
+    (tmp_path / "secret.txt").write_text("outside")
+    monkeypatch.setenv("OUTPUTS_DIR", str(outputs))
+    return outputs, uploads, ladder.name
+
+
+@pytest.mark.parametrize("url,body", [
+    ("/outputs/job_0123456789ab/out.webm", b"webm-bytes"),            # single-codec job
+    ("/outputs/ladder_" + "a" * 32 + "/720p_h264.mp4", b"rendition-bytes"),  # ladder rung
+    ("/outputs/ladder_" + "a" * 32 + "/hls/master.m3u8", b"#EXTM3U\n"),    # HLS package
+    ("/outputs/ladder_" + "a" * 32 + "/hls/720p/segment_000.ts", b"ts"),
+    ("/uploads/mine.mp4", b"0123456789"),                              # upload
+])
+def test_media_serves_results(media_dirs, url, body):
+    """Results of every kind are served (GET and HEAD)."""
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.content == body
+    assert client.head(url).status_code == 200
+
+
+def test_media_range_request_for_seeking(media_dirs):
+    """Video seeking needs Range requests: 206 with the asked bytes."""
+    response = client.get("/uploads/mine.mp4", headers={"Range": "bytes=2-5"})
+    assert response.status_code == 206
+    assert response.content == b"2345"
+
+
+@pytest.mark.parametrize("url", [
+    "/outputs/../secret.txt", "/outputs/%2e%2e/secret.txt", "/outputs/..%2fsecret.txt",
+    "/outputs/%2e%2e%2fsecret.txt", "/uploads/..%2f..%2fsecret.txt",
+    "/outputs//etc/passwd", "/outputs/%2fetc%2fpasswd", "/uploads/%00mine.mp4",
+    "/outputs/ladder_" + "a" * 32 + "/../../secret.txt",
+])
+def test_media_refuses_traversal(media_dirs, url):
+    """Nothing outside ./outputs and ./uploads is reachable."""
+    response = client.get(url)
+    assert response.status_code in (400, 404)
+    assert b"outside" not in response.content
+    assert b"root:" not in response.content
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks require admin on Windows")
+def test_media_refuses_symlink_escape(media_dirs):
+    """A symlink inside ./outputs pointing outside it is not followed."""
+    outputs, _, _ = media_dirs
+    (outputs / "link.txt").symlink_to(outputs.parent / "secret.txt")
+    assert client.get("/outputs/link.txt").status_code == 404
+
+
+@pytest.mark.parametrize("url", [
+    "/outputs/", "/outputs/ladder_" + "a" * 32, "/outputs/ladder_" + "a" * 32 + "/hls/",
+    "/uploads/",
+])
+def test_media_no_directory_listing(media_dirs, url):
+    """A directory is a 404, never a listing of its files."""
+    response = client.get(url, follow_redirects=False)
+    assert response.status_code == 404
+    assert b"mine.mp4" not in response.content and b"720p" not in response.content
+
+
+@pytest.mark.parametrize("url", [
+    "/uploads/.upload_deadbeef.mp4", "/uploads/.gitkeep", "/uploads/missing.mp4",
+    "/outputs/ladder_" + "b" * 32 + "/720p_h264.mp4", "/videos/clip.mp4",
+])
+def test_media_hidden_missing_and_videos_not_served(media_dirs, url):
+    """Hidden (in-progress) files, missing files and /videos: 404."""
+    assert client.get(url).status_code == 404
+
+
+def test_media_read_only(media_dirs):
+    """Only GET/HEAD: no way to write or delete through these routes."""
+    outputs, _, _ = media_dirs
+    for method in ("post", "put", "delete"):
+        response = getattr(client, method)("/outputs/job_0123456789ab/out.webm")
+        assert response.status_code == 405
+    assert (outputs / "job_0123456789ab" / "out.webm").read_bytes() == b"webm-bytes"
+
+
+def test_media_missing_directory_is_404(tmp_path, monkeypatch):
+    """Before ./outputs exists the route answers 404 instead of failing."""
+    monkeypatch.setenv("OUTPUTS_DIR", str(tmp_path / "not-yet"))
+    assert client.get("/outputs/anything.mp4").status_code == 404
