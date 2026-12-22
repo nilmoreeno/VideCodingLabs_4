@@ -544,6 +544,39 @@ def get_codecs():
     return _codecs_cache
 
 
+def _digit_int(value, default=None):
+    """int of a non-negative int or digit string from ffprobe's JSON, else default.
+
+    P2 Ex 8: replaces the repeated `int(x) if isinstance(x, (int, str)) and
+    str(x).isdigit() else ...` expressions (bools and negatives give default).
+    """
+    return int(value) if isinstance(value, (int, str)) and str(value).isdigit() else default
+
+
+def _frame_stats(frames):
+    """Per-frame info, I/P/B counts, I/P/B sizes and the first 100 frame types.
+
+    frames is ffprobe's "frames" list (pict_type, pkt_size). Entries that are
+    not dicts or not I/P/B are skipped; "index" keeps the position in frames.
+    Shared by /video/gop and /video/gop-encode (P2 Ex 8, was copied).
+    """
+    frame_infos = []
+    counts = {"I": 0, "P": 0, "B": 0}
+    sizes = {"I": [], "P": [], "B": []}
+    for i, f in enumerate(frames):
+        if not isinstance(f, dict):
+            continue
+        pict_type = f.get("pict_type")
+        if pict_type not in ("I", "P", "B"):
+            continue
+        size = _digit_int(f.get("pkt_size"), 0)
+        frame_infos.append({"index": i, "pict_type": pict_type, "size_bytes": size})
+        counts[pict_type] += 1
+        sizes[pict_type].append(size)
+    pattern = "".join(info["pict_type"] for info in frame_infos[:100])
+    return frame_infos, counts, sizes, pattern
+
+
 def _logged(handler_method):
     """Log client IP, method, path, HTTP status and duration of a request.
 
@@ -974,6 +1007,30 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"success": True, **info})
 
+    def _run_probe(self, cmd, layout):
+        """Run a fixed ffprobe command; return {key: value} for each key of layout.
+
+        layout maps a top-level key of ffprobe's JSON to its expected type
+        (dict or list; a missing key gives an empty one). If ffprobe fails or
+        the JSON has another layout, the error is sent and None returned.
+        P2 Ex 8: this block was repeated in 5 handlers.
+        """
+        result = self._run_ffmpeg(cmd, timeout=VIDEO_PROBE_TIMEOUT_S)
+        if not result.get("success"):
+            self._send_result(result)
+            return None
+        try:
+            probe = json.loads(result.get("stdout") or "")
+            values = {key: probe.get(key, kind()) for key, kind in layout.items()}
+            if not all(isinstance(values[key], kind) for key, kind in layout.items()):
+                raise ValueError("unexpected ffprobe JSON layout")
+        except (ValueError, AttributeError):
+            logger.warning("ffprobe output not recognised: %r",
+                           (result.get("stdout") or "")[:200])
+            self._send_result({"success": False, "error": "ffprobe output not recognised"})
+            return None
+        return values
+
     def _handle_video_probe(self, data):
         """ffprobe a source video and return its format and streams (S2 Ex 4).
 
@@ -990,21 +1047,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             return
         cmd = ["ffprobe", "-v", "error", "-protocol_whitelist", "file",
                "-print_format", "json", "-show_format", "-show_streams", input_path]
-        result = self._run_ffmpeg(cmd, timeout=VIDEO_PROBE_TIMEOUT_S)
-        if not result.get("success"):
-            self._send_result(result)
+        probe = self._run_probe(cmd, {"format": dict, "streams": list})
+        if probe is None:
             return
-        try:
-            probe = json.loads(result.get("stdout") or "")
-            fmt = probe.get("format", {})
-            streams = probe.get("streams", [])
-            if not isinstance(fmt, dict) or not isinstance(streams, list):
-                raise ValueError("unexpected ffprobe JSON layout")
-        except (ValueError, AttributeError):
-            logger.warning("ffprobe output not recognised: %r",
-                           (result.get("stdout") or "")[:200])
-            self._send_result({"success": False, "error": "ffprobe output not recognised"})
-            return
+        fmt, streams = probe["format"], probe["streams"]
         fmt.pop("filename", None)   # never send container paths back (Ex 10, H)
         self._send_json({"success": True, "probe": {"format": fmt, "streams": streams}})
 
@@ -1020,20 +1066,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             return
         cmd = ["ffprobe", "-v", "error", "-protocol_whitelist", "file",
                "-print_format", "json", "-show_streams", input_path]
-        result = self._run_ffmpeg(cmd, timeout=VIDEO_PROBE_TIMEOUT_S)
-        if not result.get("success"):
-            self._send_result(result)
+        probe = self._run_probe(cmd, {"streams": list})
+        if probe is None:
             return
-        try:
-            probe = json.loads(result.get("stdout") or "")
-            streams = probe.get("streams", [])
-            if not isinstance(streams, list):
-                raise ValueError("unexpected ffprobe JSON layout")
-        except (ValueError, AttributeError):
-            logger.warning("ffprobe output not recognised: %r",
-                           (result.get("stdout") or "")[:200])
-            self._send_result({"success": False, "error": "ffprobe output not recognised"})
-            return
+        streams = probe["streams"]
         tracks = []
         for s in streams:
             if not isinstance(s, dict):
@@ -1140,37 +1176,11 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             "-read_intervals", f"{start}%+{duration}",
             input_path
         ]
-        result = self._run_ffmpeg(cmd, timeout=VIDEO_PROBE_TIMEOUT_S)
-        if not result.get("success"):
-            self._send_result(result)
+        probe = self._run_probe(cmd, {"frames": list})
+        if probe is None:
             return
-        try:
-            probe = json.loads(result.get("stdout") or "")
-            frames = probe.get("frames", [])
-            if not isinstance(frames, list):
-                raise ValueError("unexpected ffprobe JSON layout")
-        except (ValueError, AttributeError):
-            logger.warning("ffprobe output not recognised: %r",
-                           (result.get("stdout") or "")[:200])
-            self._send_result({"success": False, "error": "ffprobe output not recognised"})
-            return
-
-        frame_infos = []
-        counts = {"I": 0, "P": 0, "B": 0}
-        pattern_chars = []
-        for i, f in enumerate(frames):
-            if not isinstance(f, dict):
-                continue
-            pict_type = f.get("pict_type")
-            pkt_size = f.get("pkt_size")
-            if pict_type not in ("I", "P", "B"):
-                continue
-            size = int(pkt_size) if isinstance(pkt_size, (int, str)) and str(pkt_size).isdigit() else 0
-            frame_infos.append({"index": i, "pict_type": pict_type, "size_bytes": size})
-            counts[pict_type] = counts.get(pict_type, 0) + 1
-            pattern_chars.append(pict_type)
-
-        gop_pattern = "".join(pattern_chars[:100])  # first 100 chars
+        frames = probe["frames"]
+        frame_infos, counts, _sizes, gop_pattern = _frame_stats(frames)
         self._send_json({
             "success": True,
             "total_frames": len(frame_infos),
@@ -1224,46 +1234,12 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             "-of", "json",
             output_path
         ]
-        probe_result = self._run_ffmpeg(probe_cmd, timeout=VIDEO_PROBE_TIMEOUT_S)
-        if not probe_result.get("success"):
-            self._send_result(probe_result)
+        probe = self._run_probe(probe_cmd, {"frames": list})
+        if probe is None:
             return
-        try:
-            probe = json.loads(probe_result.get("stdout") or "")
-            frames = probe.get("frames", [])
-            if not isinstance(frames, list):
-                raise ValueError("unexpected ffprobe JSON layout")
-        except (ValueError, AttributeError):
-            logger.warning("ffprobe output not recognised: %r",
-                           (probe_result.get("stdout") or "")[:200])
-            self._send_result({"success": False, "error": "ffprobe output not recognised"})
-            return
-
-        frame_infos = []
-        counts = {"I": 0, "P": 0, "B": 0}
-        sizes = {"I": [], "P": [], "B": []}
-        pattern_chars = []
-        for i, f in enumerate(frames):
-            if not isinstance(f, dict):
-                continue
-            pict_type = f.get("pict_type")
-            pkt_size = f.get("pkt_size")
-            if pict_type not in ("I", "P", "B"):
-                continue
-            size = int(pkt_size) if isinstance(pkt_size, (int, str)) and str(pkt_size).isdigit() else 0
-            frame_infos.append({"index": i, "pict_type": pict_type, "size_bytes": size})
-            counts[pict_type] = counts.get(pict_type, 0) + 1
-            sizes[pict_type].append(size)
-            pattern_chars.append(pict_type)
-
-        avg_sizes = {}
-        for t in ("I", "P", "B"):
-            if sizes[t]:
-                avg_sizes[t] = sum(sizes[t]) / len(sizes[t])
-            else:
-                avg_sizes[t] = None
-
-        gop_pattern = "".join(pattern_chars[:100])
+        frames = probe["frames"]
+        frame_infos, counts, sizes, gop_pattern = _frame_stats(frames)
+        avg_sizes = {t: sum(v) / len(v) if v else None for t, v in sizes.items()}
         output_size = os.path.getsize(output_path) if os.path.isfile(output_path) else 0
 
         self._send_json({
@@ -1297,20 +1273,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             "-of", "json",
             input_path
         ]
-        result = self._run_ffmpeg(cmd, timeout=VIDEO_PROBE_TIMEOUT_S)
-        if not result.get("success"):
-            self._send_result(result)
+        probe = self._run_probe(cmd, {"streams": list})
+        if probe is None:
             return
-        try:
-            probe = json.loads(result.get("stdout") or "")
-            streams = probe.get("streams", [])
-            if not isinstance(streams, list):
-                raise ValueError("unexpected ffprobe JSON layout")
-        except (ValueError, AttributeError):
-            logger.warning("ffprobe output not recognised: %r",
-                           (result.get("stdout") or "")[:200])
-            self._send_result({"success": False, "error": "ffprobe output not recognised"})
-            return
+        streams = probe["streams"]
 
         audio_tracks = []
         for s in streams:
@@ -1318,18 +1284,16 @@ class FFmpegHandler(BaseHTTPRequestHandler):
                 continue
             index = s.get("index")
             codec_name = s.get("codec_name")
-            sample_rate = s.get("sample_rate")
-            channels = s.get("channels")
             channel_layout = s.get("channel_layout")
-            bit_rate = s.get("bit_rate")
+            bit_rate = _digit_int(s.get("bit_rate"))
             if isinstance(index, int) and isinstance(codec_name, str):
                 audio_tracks.append({
                     "index": index,
                     "codec": codec_name,
-                    "sample_rate_hz": int(sample_rate) if isinstance(sample_rate, (int, str)) and str(sample_rate).isdigit() else None,
-                    "channels": int(channels) if isinstance(channels, (int, str)) and str(channels).isdigit() else None,
+                    "sample_rate_hz": _digit_int(s.get("sample_rate")),
+                    "channels": _digit_int(s.get("channels")),
                     "channel_layout": channel_layout if isinstance(channel_layout, str) else None,
-                    "bit_rate_kbps": round(int(bit_rate) / 1000, 1) if isinstance(bit_rate, (int, str)) and str(bit_rate).isdigit() else None,
+                    "bit_rate_kbps": round(bit_rate / 1000, 1) if bit_rate is not None else None,
                 })
 
         self._send_json({
