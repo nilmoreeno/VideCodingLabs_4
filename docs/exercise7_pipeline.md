@@ -79,7 +79,7 @@ Sourcery re-reviewed `b48497b` automatically (1 min 30 s) and raised **one new c
 
 | # | Finding | Our assessment | Action |
 |---|---------|----------------|--------|
-| 8 | "Traversal IDs return 404" (Medium), with linked-issue items 2 and 7 still "partly met" | **Not valid against the code.** Sourcery's only evidence is the live check in the PR *description*, which still described the first commit (`90671b2`). With the `{ladder_id:path}` route, `..%2F..%2Fetc%2Fpasswd` gives 400, both in the tests (strict) and in a live check against the running stack | PR description updated with the `b48497b` results; no code change |
+| 8 | "Traversal IDs return 404" (Medium), with linked-issue items 2 and 7 still "partly met" | **Not valid against the code.** Sourcery's only evidence is the live check in the PR *description*, which still described the first commit (`90671b2`). With the `{ladder_id:path}` route, `..%2F..%2Fetc%2Fpasswd` gives 400, both in the tests (strict) and in a live check against the running stack | PR description updated with the `b48497b` results; no code change. On the next push (`3968110`) Sourcery marked it "Addressed" and its issue check had no item left "partly met" |
 
 So the reviewer read the PR text as evidence as well as the diff, and an outdated description
 produced a false finding. Lesson: after a fix push, update the PR description in the same step.
@@ -99,7 +99,8 @@ Local runs in the api container: 923 passed (baseline on `main`) → 944 passed 
 
 ## Decision
 
-**Fix first, then merge** (squash merge into `main`).
+**Fix first, then merge.** Squash-merged into `main` as `15619c3` (issue #1 closed, branch deleted);
+full suite on `main` after the merge: 955 passed, 15 skipped, 91.94 %.
 
 Why not merge the first version: it met the feature, but Sourcery found real gaps between the
 code and *our own* issue (traversal ids gave 404 although the issue says 400; absolute rung paths

@@ -455,14 +455,78 @@ separate commits.
 
 ## Exercise 7
 
+Agent: **Claude Code** (Opus 5.5), 2026-12-22. Implementing agent; reviewer: Sourcery (GitHub App).
+Write-up: [docs/exercise7_pipeline.md](docs/exercise7_pipeline.md). Issue
+[#1](https://github.com/nilmoreeno/VideCodingLabs_4/issues/1), PR
+[#2](https://github.com/nilmoreeno/VideCodingLabs_4/pull/2), follow-up issue
+[#3](https://github.com/nilmoreeno/VideCodingLabs_4/issues/3).
+
 **Prompt(s):**
 
+Prompt 1:
+> Exercise 7 (AI pipeline). Lab: "Write a GitHub issue with a new feature for your API. An AI agent implements it and opens a Pull Request. Another AI reviews the PR automatically. You read everything and decide: merge or not." You are the implementing agent. The reviewer must be a different AI and must run automatically, without installing any GitHub app.
+>
+> 0. Reviewer setup, on main, in its own commit, BEFORE the feature branch (so the agent's PR cannot change the reviewer):
+>    - Create .github/workflows/ai-review.yml triggered on pull_request (opened, synchronize). It gets the PR diff, sends it to a non-Claude model through GitHub Models using the built-in GITHUB_TOKEN (permissions: contents read, pull-requests write, models read), and posts the result as a PR review comment. Check the current GitHub docs (WebFetch) for the correct way to call GitHub Models from Actions (e.g. the actions/ai-inference action or the REST endpoint) and pick a capable model available there (e.g. GPT-4.1).
+>    - Review prompt: act as a senior Python/FastAPI reviewer; check correctness, security (path traversal, info leaks), tests, consistency with AI_CONTEXT.md; give numbered findings with severity; end with approve / request changes. Truncate very large diffs safely.
+>    - Show me the diff, commit and push to main.
+> 1. Feature: GET /video/ladder/{ladder_id}. It returns the manifest.json of an existing ladder (rungs, sizes, bitrates, relative paths). Invalid ID format → 400, unknown ID → 404, no paths or internals leaked. Reuse existing code (manifest writer, OUTPUTS_DIR, ID validation).
+> 2. Create the GitHub issue with gh: title, goal, behaviour, acceptance criteria (tests for 200/400/404, full suite passes, AI_CONTEXT.md and README endpoint lists updated), out of scope (no Dockerfile changes, no changes to other endpoints). Show me the URL.
+> 3. Branch feat/ladder-manifest-endpoint: implement, add tests, run the full suite in the api container.
+> 4. Push and open a PR with gh: description, "Closes #<issue>", test results. Never push to main from this branch.
+> 5. Wait for the tests workflow and the ai-review workflow (gh pr checks / gh pr view --comments, every minute, up to 10 minutes). If ai-review fails, show me the error log and stop. Otherwise give me: the PR URL, the CI status, and every review finding summarised with your assessment (valid / not valid / nitpick, and why).
+> Do not respond to the review or merge anything. Stop there.
+
+Answers during prompt 1 (agent's questions: GitHub Models retired, `gh` not installed):
+> Reviewer: "I will do option 3 [Google Gemini API] but first I need to install the github CLI so I will have to exit this claude conversation and then resume when I'm done" · gh CLI: "I'll install it"
+
+> done with the API KEY stuff
+
+> yes
+
+Prompt 2:
+> Change of plan for the reviewer: Sourcery (an AI code review GitHub App) is already installed on the repo and is reviewing PR #2 automatically. That is our "other AI" reviewer. Drop the Gemini workflow:
+> 1. On main, remove .github/workflows/ai-review.yml in its own commit ("revert: remove ai-review workflow (startup_failure, replaced by Sourcery)"). Delete the GEMINI_API_KEY secret with gh if you have permission; otherwise tell me and I'll ask the owner.
+> 2. Record in docs/agent_incidents.md: GitHub Models retired, the Gemini workflow (pull_request_target) failed at startup with no log because of a repo policy we couldn't see, and why we switched to Sourcery. Note that pull_request_target with secrets is a risky pattern.
+> 3. Wait for the tests CI and the Sourcery review on PR #2 (poll every minute, up to 10 minutes). Then give me the CI result and every Sourcery comment summarised with your assessment (valid / not valid / nitpick, and why).
+> Don't reply to the review or merge yet.
+
+Prompt 3:
+> Yes, commit and push the incident log.
+>
+> My decision: fix first, then merge.
+> 1. On feat/ladder-manifest-endpoint fix findings 7, 6, 4 and 2: valid outside-target manifest in the symlink test; route as {ladder_id:path} so traversal IDs get 400 as the issue says, with a strict test (400 only); check manifest job_id == ladder_id; rung paths must be null or start with "<ladder_id>/". Run the full suite, push, and wait for CI and Sourcery's re-review.
+> 2. Reply on GitHub to each of the 7 Sourcery comments: what was fixed (with the commit), or why not (1: needs write access to OUTPUTS_DIR and the schema check limits it; 3: no leak, 404 is defensible; 5: pre-existing Ex 6 bug, out of scope, link to the new issue).
+> 3. Create a new issue for finding 5 (ladder job marked done when every rung failed).
+> 4. Do NOT add the Sourcery line to CLAUDE.md/AGENTS.md. Note the hidden <agent_instructions> in the review in docs/exercise7_pipeline.md as an observation.
+> 5. Write docs/exercise7_pipeline.md: the pipeline (issue → Claude Code → PR → Sourcery → human decision), the links to issue #1, PR #2 and the new issue, the tools, the failed Gemini/GitHub Models attempt in short, a table of all 7 findings with our assessment and action, CI results, and the final decision with its justification. Add it to the branch.
+> 6. Once CI passes: squash-merge with gh, delete the branch, pull main, run the full suite.
+> 7. Update PROMPTS.md (my Ex 7 prompts verbatim) and the README Ex 7 row with the PR link. Commit and push to main.
+
 **Agent log:**
-- 
+- [Full Claude Code conversation for exercise 7](docs/agent_logs/ex07_ai_pipeline_log.txt)
 
 **Verification:**
+- Reviewer: GitHub Models retirement read in the GitHub docs and confirmed on the endpoint (plain-text
+  `OK`); Gemini workflow checked with `yaml.safe_load`, `bash -n` and `actionlint`, still
+  `startup_failure` on GitHub (no log; Actions settings not readable, HTTP 403). Replaced by Sourcery.
+- Feature (`90671b2`): 21 new tests; full suite in the api container 944 passed, 15 skipped, 91.89 %
+  (baseline 923 passed); live curl check (200 real manifest, 404 unknown, 400 bad format).
+- Review fixes (`b48497b`): findings 2, 4, 6, 7; full suite 955 passed, 15 skipped, 91.94 %. Every
+  new check mutation-tested (removed in a throwaway container → its tests fail). Live check: traversal
+  ids now 400.
+- CI `tests`: pass on every push and PR run (`90671b2`, `b48497b`, `3968110`).
+- Sourcery's linked-issue check: 8 of 10 met on `90671b2`, no item left "partly met" on `3968110`.
+- Sourcery: 7 findings on `90671b2` (4 fixed, 2 not fixed with reasons, 1 moved to issue #3), 1 on
+  `b48497b` (not valid: based on the outdated PR description, which was then corrected).
+- Squash-merged as `15619c3` (issue #1 closed, branch deleted); full suite on `main` after the merge:
+  955 passed, 15 skipped, 91.94 %.
 
 **Manual fixes:**
+- None to the code by the team. Decisions by the team: Gemini as replacement reviewer, then Sourcery
+  instead; fix findings 7, 6, 4, 2 before merging; not to add Sourcery's suggested line to `CLAUDE.md`.
+- The agent fixed its own test twice during the review fixes: the first `job_id` test was also
+  refused by the rung-path check (caught by the mutation check), and a client-normalised `/../` case was dropped.
 
 ---
 

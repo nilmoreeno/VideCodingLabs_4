@@ -553,15 +553,17 @@ allowed this trigger before relying on it, and an owner-level setting cannot be 
 - Iterations: 2. One new test failed at first: `GET /video/ladder/..` is normalised by the HTTP
   client to `/video/` before it is sent (404, never reaches the route); the case was moved to the
   traversal test. Full suite 944 passed, 15 skipped, 91.89 % (baseline 923 passed); CI `tests` passed on the PR.
-- Shortcomings found by the Sourcery review (agent's own, not yet fixed):
+- Shortcomings found by the Sourcery review (agent's own; both fixed in `b48497b`, squash-merged as `15619c3`):
   - The symlink test writes a *malformed* manifest at the outside target, so it would still pass
     (generic 500 from schema validation) if the containment check were removed: the test does not
     prove what it claims.
   - The issue the agent wrote says traversal attempts get 400; IDs containing an (encoded) `/` never
     match the route and get 404. The agent noticed this in the live check and wrote a test accepting
     400 *or* 404 instead of either fixing the route or correcting the issue text.
+- During those fixes the agent wrote a third weak test (the first `job_id` test was also refused by the
+  rung-path check); a mutation check (each new check removed in turn) caught it before the push.
 - Sourcery also flagged a **pre-existing** bug outside this PR: `POST /video/job/ladder` (Ex 6) marks a
-  job `done` with a `ladder_job_id` even when every rung failed and no manifest was written.
+  job `done` with a `ladder_job_id` even when every rung failed and no manifest was written (issue #3).
 
 ### Note on the reviewer's output
 
