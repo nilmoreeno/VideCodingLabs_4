@@ -104,6 +104,19 @@ def test_worker_two_pass_into_output_dir_cleans_pass_logs(ladder_worker):
     assert _after(pass2, "-pass") == "2"
     assert pass2[-1] == str((outputs / JOB / "720p_h264.mp4").resolve())
     assert [p.name for p in data_dir.iterdir() if p.name.startswith("passlog_")] == []
+    # ladder rung (output_dir): AAC 128k downmixed to stereo for HLS
+    assert (_after(pass2, "-c:a"), _after(pass2, "-b:a"), _after(pass2, "-ac")) \
+        == ("aac", "128k", "2")
+    assert "-an" in pass1 and "-ac" not in pass1      # pass 1 is video only
+
+
+def test_worker_stereo_only_for_ladder_rungs(ladder_worker):
+    """Without output_dir (Ex 2 /video/encode, Ex 3 encode-compare) the channel layout is kept."""
+    base, fake, _, _ = ladder_worker
+    assert _encode(base, codec="h264", bitrate=1000).status_code == 200
+    assert _encode(base, codec="vp8", output_file="out.webm").status_code == 200
+    for cmd in fake.commands:
+        assert "-ac" not in cmd, cmd
 
 
 def test_worker_hevc_gop_goes_into_x265_params(ladder_worker):
@@ -288,7 +301,7 @@ def test_api_ladder_happy_path(ladder_api):
     r = api.post("/video/ladder", params={"video": "bbb.mov", "duration": 2})
     assert r.status_code == 200
     body = r.json()
-    assert body["codec"] == "h264" and body["gop_frames"] == 48 and body["audio"] == "aac 128k"
+    assert body["codec"] == "h264" and body["gop_frames"] == 48 and body["audio"] == "aac 128k stereo"
     assert [(x["name"], x["status"]) for x in body["rungs"]] == \
         [("1080p", "done"), ("720p", "done"), ("480p", "done"), ("360p", "done")]
     job = body["job_id"]
@@ -372,7 +385,8 @@ def _ffprobe_json(path, *args):
                     reason="ffmpeg is only installed in the ffmpeg image")
 @pytest.mark.parametrize("codec", ["h264", "hevc", "vp9", "av1_svt"])
 def test_ladder_rungs_real_ffmpeg(tmp_path, monkeypatch, codec):
-    """4 s 640x360 testsrc at 25 fps -> two rungs: sizes, falling bitrate, aligned keyframes."""
+    """4 s 640x360 testsrc at 25 fps, 5.1 audio -> two rungs: sizes, falling bitrate,
+    aligned keyframes, stereo AAC (like BBB 1080p, whose audio is 5.1)."""
     outputs = tmp_path / "outputs"
     outputs.mkdir()
     monkeypatch.setattr(ffmpeg_worker, "OUTPUTS_DIR", str(outputs))
@@ -385,8 +399,11 @@ def test_ladder_rungs_real_ffmpeg(tmp_path, monkeypatch, codec):
              "-f", "lavfi", "-i", "testsrc2=duration=4:size=640x360:rate=25",
              "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
              "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-             "-c:a", "aac", "-shortest", str(videos_dir / "src.mp4")],
+             "-c:a", "aac", "-ac", "6", "-shortest", str(videos_dir / "src.mp4")],
             check=True, timeout=60)
+        src_audio = _ffprobe_json(videos_dir / "src.mp4", "-select_streams", "a:0",
+                                  "-show_entries", "stream=channels")["streams"][0]
+        assert src_audio["channels"] == 6          # the downmix below is really tested
         sizes = {}
         for name, (w, h, kbps) in {"hi": (640, 360, 800), "lo": (320, 180, 200)}.items():
             r = _encode(base, input_video="src.mp4", codec=codec, bitrate=kbps,
@@ -395,9 +412,11 @@ def test_ladder_rungs_real_ffmpeg(tmp_path, monkeypatch, codec):
             assert r.status_code == 200, r.text
             path = outputs / JOB / f"{name}.mp4"
             streams = {s["codec_type"]: s for s in _ffprobe_json(
-                path, "-show_entries", "stream=codec_type,width,height,codec_name")["streams"]}
+                path, "-show_entries",
+                "stream=codec_type,width,height,codec_name,channels")["streams"]}
             assert (streams["video"]["width"], streams["video"]["height"]) == (w, h)
             assert streams["audio"]["codec_name"] == "aac"
+            assert streams["audio"]["channels"] == 2   # downmixed for HLS
             # key packets (MP4 sync samples), what a segmenter cuts at;
             # -skip_frame nokey is ignored by the VP9/AV1 decoders
             keyframes = [round(float(p["pts_time"]), 2) for p in _ffprobe_json(

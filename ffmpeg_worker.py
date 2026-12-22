@@ -1630,13 +1630,20 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         is_webm = out_suffix == ".webm"
         audio_codec = "libvorbis" if is_webm else "aac"
         audio_bitrate = "128k"
+        # Ladder renditions (output_dir set, packaged as HLS in P2 Ex 5) are
+        # downmixed to stereo: Apple HLS Authoring Spec item 2.3, "Stereo audio
+        # in AAC, HE-AAC v1, or HE-AAC v2 format MUST be provided"; item 2.9
+        # gives 32-160 kbit/s for stereo AAC, so 128k stays.
+        # https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices
+        # The BBB 1080p source is 5.1. Other encodes (Ex 2-3) keep the source layout.
+        audio_channels = ["-ac", "2"] if data.get("output_dir") is not None else []
 
         input_args = [
             "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
             "-ss", str(start), "-t", str(duration), "-i", input_path,
         ]
         output_args = [
-            "-c:a", audio_codec, "-b:a", audio_bitrate,
+            "-c:a", audio_codec, "-b:a", audio_bitrate, *audio_channels,
             "-movflags", "+faststart", "-write_tmcd", "0",
             "-fs", str(VIDEO_ENCODE_MAX_OUTPUT_BYTES), output_path,
         ]

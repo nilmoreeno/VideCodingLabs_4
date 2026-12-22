@@ -64,7 +64,9 @@ LADDER_CODECS = tuple(CODEC_BITRATE_FACTOR)
 GOP_SECONDS = 2
 GOP_MIN_FRAMES, GOP_MAX_FRAMES = 1, 600   # same bounds as the worker's "gop"
 
-AUDIO = "aac 128k"   # every rung (fixed by the worker for MP4 outputs)
+# every rung, fixed by the worker for ladder outputs: AAC 128 kbit/s downmixed
+# to stereo (Apple HLS Authoring Spec item 2.3, see ffmpeg_worker.py)
+AUDIO = "aac 128k stereo"
 
 
 def target_kbps(rung: Rung, codec: str) -> int:

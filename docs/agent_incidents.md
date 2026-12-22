@@ -222,6 +222,7 @@ feat(p2-ex3): Codec Wars - VP8, VP9, HEVC, AV1 comparison at same bitrate
    *Fixed in the hand-in check (2026-12-22):* endpoint list, README table and commit hashes.
 8. Ladder audio keeps the source's channel count (BBB 1080p: 5.1 at 128 kbit/s); Apple's spec requires
    stereo AAC. Decision needed for Ex 5 (see docs/exercise4_ladder.md).
+   *Fixed in the hand-in fixes (2026-12-22):* ladder rungs downmixed to stereo (`-ac 2`).
 
 ### Files changed
 See the list in PROMPTS.md, Exercise 4.

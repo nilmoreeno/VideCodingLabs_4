@@ -43,7 +43,7 @@ curl.exe -X POST "http://127.0.0.1:8000/video/ladder?video=big_buck_bunny_1080p_
 | 480p | 854x480 | 1200 | 1.7x |
 | 360p | 640x360 | 700 | – |
 
-Audio: AAC 128 kbit/s in every rung.
+Audio: AAC 128 kbit/s in every rung, downmixed to stereo since the hand-in fixes (2026-12-22, see below).
 
 ## Measured on Big Buck Bunny 1080p (10 s from 0:60)
 
@@ -129,16 +129,20 @@ factors were measured in this repo.**
 
 ## Known limitations / open points
 
-- **Audio channels:** the BBB 1080p source has **5.1** audio and the rungs keep 6 channels
-  at 128 kbit/s. Apple item 2.3: "Stereo audio in AAC, HE-AAC v1, or HE-AAC v2 format
-  MUST be provided." Item 2.9 recommends 32 to 160 kbit/s for stereo AAC. _Decision for Ex 5: downmix the ladder audio to stereo (`-ac 2`)?_
+- **Audio channels:** the BBB 1080p source has **5.1** audio. Apple item 2.3: "Stereo audio
+  in AAC, HE-AAC v1, or HE-AAC v2 format MUST be provided." Item 2.9 recommends 32 to 160
+  kbit/s for stereo AAC. **Decided and done in the hand-in fixes (2026-12-22):** every ladder
+  rung is now downmixed to stereo (`-ac 2`, AAC 128k; only for ladder outputs, not for
+  `/video/encode` or the Ex 3 comparison). The BBB measurements above and
+  `evidence_ex04/` were made before that change, with 6-channel audio; the video streams are
+  not affected.
 - Measured on one 10 s segment only (0:60 to 0:70). Other scenes may need other bitrates.
 - PSNR/SSIM, not VMAF (libvmaf missing).
 - The request is synchronous (about 18 s for 10 s of 1080p H.264). Slower codecs (AV1)
   or longer segments take minutes; Exercise 6 can move `run_ladder()` into a background
   job (the `on_progress` hook is already there).
 - Only the H.264 ladder was run live on BBB. The other codecs were checked on a 4 s
-  synthetic clip (`tests/test_ladder.py::test_ladder_rungs_real_ffmpeg`: sizes, AAC,
+  synthetic clip (`tests/test_ladder.py::test_ladder_rungs_real_ffmpeg`: sizes, stereo AAC from a 5.1 source,
   keyframes at 0 and 2 s, higher rung > lower rung for h264, hevc, vp9, av1_svt).
 
 ## Review notes

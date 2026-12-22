@@ -198,7 +198,8 @@ so either can delete the other's files in `/data`). Limits: api 1.5 GB / 2 CPU /
   returns a default. `POST /video/encode-compare` (Ex 3): H.264/VP8/VP9/HEVC/AV1, VMAF, ±10 % bitrate
   flag, 502 on any failure. Results and method: `docs/exercise3_codec_comparison.md`.
 - `POST /video/ladder` (P2 Ex 4): `services/ladder.py: run_ladder()` calls `encode_video()` per rung
-  (1080p/720p/480p/360p, H.264 4500/2500/1200/700 kbps x codec factor, GOP = 2 s x fps from `probe_video`),
+  (1080p/720p/480p/360p, H.264 4500/2500/1200/700 kbps x codec factor, GOP = 2 s x fps from `probe_video`,
+  audio AAC 128k downmixed to stereo `-ac 2` for HLS: the worker adds it only when `output_dir` is set),
   skips rungs taller than the source, writes `outputs/<job_id>/manifest.json`, and reports each rung
   through `on_progress` (for a future background job). Ladder and justification: `docs/exercise4_ladder.md`.
 - Real-ffmpeg tests (skipped in the API image) run in a throwaway ffmpeg container with the API image's
