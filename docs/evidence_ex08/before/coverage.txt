@@ -1,0 +1,65 @@
+ Container practice1-ffmpeg Running 
+ Container practice1-ffmpeg Waiting 
+ Container practice1-ffmpeg Healthy 
+ Container videcodinglabs_4-api-run-2ee10ea6536c Creating 
+ Container videcodinglabs_4-api-run-2ee10ea6536c Created 
+........................................................................ [  7%]
+........................................................................ [ 14%]
+........................................................................ [ 22%]
+........................................................................ [ 29%]
+.................................................s...................... [ 37%]
+........................................................................ [ 44%]
+................................................ssss.................... [ 51%]
+........................................................................ [ 59%]
+........................................................................ [ 66%]
+........................................................................ [ 74%]
+.....................s........................s.................s....... [ 81%]
+......s................s................s............................... [ 89%]
+...........................s....................s....................... [ 96%]
+............s...................s.                                       [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.11/site-packages/fastapi/testclient.py:1
+  /usr/local/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_security.py::test_decompression_bomb_refused[5001-5000-/image/resize-params0]
+tests/test_security.py::test_decompression_bomb_refused[5001-5000-/image/chroma-params1]
+tests/test_security.py::test_decompression_bomb_refused[5001-5000-/jpeg/encode-params2]
+tests/test_security.py::test_decompression_bomb_refused[5001-5000-/battle-params3]
+tests/test_security.py::test_pillow_limit_lowered_and_over_limit_refused
+  /usr/local/lib/python3.11/site-packages/PIL/Image.py:3593: DecompressionBombWarning: Image size (25005000 pixels) exceeds limit of 25000000 pixels, could be decompression bomb DOS attack.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================================ tests coverage ================================
+_______________ coverage: platform linux, python 3.11.18-final-0 _______________
+
+Name                        Stmts   Miss  Cover   Missing
+---------------------------------------------------------
+app/__init__.py                 0      0   100%
+app/errors.py                  12      0   100%
+app/limits.py                  91      4    96%   138-139, 147-148
+app/main.py                    36      2    94%   91-92
+app/media.py                   16      0   100%
+app/routers/__init__.py         2      0   100%
+app/routers/battle.py          31      3    90%   23, 69-70
+app/routers/color.py           21      3    86%   34, 58-59
+app/routers/image.py           52      3    94%   29, 117-118
+app/routers/jpeg.py            42      2    95%   31, 52
+app/routers/version.py         12      0   100%
+app/routers/video.py          495     25    95%   168-169, 274-275, 278, 374-375, 386, 837-838, 1074, 1078, 1119, 1125-1126, 1188-1189, 1191, 1197-1198, 1201, 1206-1207, 1210, 1236
+app/schemas.py                248      0   100%
+ffmpeg_worker.py             1096     86    92%   369, 423-424, 486, 494-495, 508, 517-518, 531, 587, 602, 774-775, 815-816, 822-823, 831-832, 940-941, 1004-1005, 1019, 1160-1161, 1178, 1219, 1222-1223, 1227-1228, 1277, 1281, 1293, 1335-1336, 1351, 1456, 1494, 1519, 1575-1576, 1578-1579, 1692-1693, 1716-1718, 1851-1852, 1857-1860, 1864-1865, 1870-1871, 1882, 1885-1886, 1893-1894, 1918-1919, 1923-1924, 1936-1937, 1951-1954, 2013-2015, 2050-2056, 2102-2105, 2109
+services/__init__.py            7      0   100%
+services/color.py              82      2    98%   69-74
+services/dct.py                31      0   100%
+services/dwt.py                20      7    65%   62-68
+services/ffmpeg_client.py     544    102    81%   136-137, 147-156, 187-188, 229-230, 242-243, 277-278, 305, 314-315, 330, 351, 361-368, 383, 404, 414-446, 473-474, 536-537, 574-575, 742-743, 764-765, 848, 850, 855-863, 925-929, 981-984, 999, 1034, 1077-1091
+services/huffman.py            29      0   100%
+services/job_manager.py       116     13    89%   83-85, 93-95, 126, 153, 170-175, 186
+services/ladder.py             85      1    99%   119
+services/mini_jpeg.py          24      0   100%
+services/video_info.py         76      0   100%
+---------------------------------------------------------
+TOTAL                        3168    253    92%
+955 passed, 15 skipped, 6 warnings in 167.13s (0:02:47)
