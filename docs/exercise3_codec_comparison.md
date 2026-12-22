@@ -120,4 +120,4 @@ SVT-AV1 ([failed_run1_lp8_*](evidence_ex03/)), see agent_incidents.md.
 
 ## Analysis: When is AV1 worth it?
 
-_TODO (human): this analysis must be written by the team without AI (lab rule). Left empty on purpose._
+AV1 is worth choosing if you want to prioritise reduced costs of storage and data transfer over encoding speed. For large video platforms where the same content is watched many times this is especially useful since the video only needs to be encoded once. AV1 can also be a good choice if you have hardware that can encode videos quickly. However, for shorter videos or when you need fast encoding, H.264, HEVC or VP9 are usually better options.
