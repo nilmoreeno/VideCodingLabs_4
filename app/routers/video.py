@@ -9,6 +9,7 @@ POST /video/bbb-container   20 s cut + AAC mono / MP3 stereo / AC3 tracks in one
 POST /video/encode          transcode to VP8, VP9, HEVC, AV1 (P2 Ex 2)
 POST /video/encode-compare  codec comparison at same bitrate (P2 Ex 3)
 POST /video/ladder          encoding ladder 1080p/720p/480p/360p, kept in ./outputs (P2 Ex 4)
+GET  /video/ladder/{id}     manifest.json of an existing ladder (P2 Ex 7)
 POST /video/hls-package     package ladder renditions as HLS (P2 Ex 5)
 POST /video/upload          upload a video to /uploads, max 200 MB, ffprobe-checked (P2 Ex 6)
 POST /video/job/encode      start single encode job (P2 Ex 6)
@@ -45,7 +46,7 @@ from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoRespo
                          HLSPackageResponse, HLSRendition)
 from services.ffmpeg_client import (get_ffmpeg_client, list_videos, resolve_video, uploads_dir,
                                     valid_video_name, WorkerUnavailableError)
-from services.ladder import LADDER_CODECS, RUNG_SIZES, run_ladder
+from services.ladder import LADDER_CODECS, RUNG_SIZES, read_manifest, run_ladder, valid_ladder_id
 from services.video_info import summarize_probe
 from services.job_manager import get_job_manager, Job
 
@@ -394,6 +395,37 @@ def encoding_ladder(
         raise public_error(502, "Encoding ladder failed",
                            RuntimeError(f"no rung encoded for {result['job_id']}"))
     return LadderResponse(**result)
+
+
+# ============================================================
+# P2 Ex 7: GET /video/ladder/{ladder_id} - manifest of an existing ladder
+# ============================================================
+
+# ":path" so that ids containing "/" (e.g. "..%2F..%2Fetc") reach the check
+# below and get 400, instead of matching no route (404)
+@router.get("/ladder/{ladder_id:path}", response_model=LadderResponse)
+def get_ladder_manifest(ladder_id: str) -> LadderResponse:
+    """Return the manifest.json of a ladder made by POST /video/ladder or POST /video/job/ladder.
+
+    Read-only, no worker call: the API mounts ./outputs itself. Rung paths
+    stay relative to ./outputs, as written by services/ladder.py: run_ladder().
+
+    Errors: 400 if ladder_id is not "ladder_<32 lowercase hex>", 404 if that
+    ladder has no manifest, 500 (generic message) if the manifest is unreadable.
+    """
+    # fixed messages: the id is never echoed back
+    if not valid_ladder_id(ladder_id):
+        raise HTTPException(400, "ladder_id must be a valid ladder_<32 hex> name")
+    outputs_dir = get_ffmpeg_client().outputs_dir
+    try:
+        manifest = read_manifest(outputs_dir, ladder_id)
+        if manifest is None:
+            raise HTTPException(404, "Ladder not found")
+        return LadderResponse(**manifest)
+    except HTTPException:
+        raise
+    except Exception as e:   # unreadable, bad JSON, wrong shape, symlink escape, foreign content
+        raise public_error(500, "Ladder manifest could not be read", e)
 
 
 def _target_size(preset: Optional[ResolutionPreset], width: Optional[int],

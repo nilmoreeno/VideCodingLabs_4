@@ -372,6 +372,180 @@ def test_api_ladder_all_rungs_fail_is_generic(ladder_api):
 
 
 # ============================================================
+# API: GET /video/ladder/{ladder_id} (P2 Ex 7)
+# ============================================================
+
+BAD_ID_DETAIL = {"detail": "ladder_id must be a valid ladder_<32 hex> name"}
+READ_ERROR_DETAIL = {"detail": "Ladder manifest could not be read"}
+
+
+def _write_manifest(outputs, ladder_id, text):
+    folder = outputs / ladder_id
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "manifest.json").write_text(text, encoding="utf-8")
+
+
+def test_new_job_id_is_a_valid_ladder_id():
+    assert ladder.valid_ladder_id(ladder.new_job_id())
+    assert not ladder.valid_ladder_id(None)
+
+
+def test_api_get_ladder_returns_the_manifest_written_by_post(ladder_api):
+    """Effect: the manifest that POST /video/ladder wrote is returned as is."""
+    _, outputs = ladder_api
+    posted = api.post("/video/ladder", params={"video": "bbb.mov", "duration": 2}).json()
+    job = posted["job_id"]
+    on_disk = json.loads((outputs / job / "manifest.json").read_text(encoding="utf-8"))
+
+    r = api.get(f"/video/ladder/{job}")
+    assert r.status_code == 200
+    body = r.json()
+    assert body == on_disk == posted
+    assert [x["status"] for x in body["rungs"]] == ["done"] * 4
+    for rung in body["rungs"]:   # paths stay relative to ./outputs, no absolute path
+        assert rung["path"] == f"{job}/{rung['name']}_h264.mp4"
+    assert str(outputs) not in r.text
+
+
+def _valid_manifest(job_id=JOB):
+    """A manifest as run_ladder() writes it: 1080p skipped, 720p done."""
+    return {"job_id": job_id, "source_video": "bbb.mov", "codec": "vp9", "start": 0,
+            "duration": 2, "source_height": 720, "gop_frames": 48, "gop_seconds": 2,
+            "audio": "aac 128k stereo",
+            "rungs": [{"name": "1080p", "width": 1920, "height": 1080,
+                       "target_video_kbps": 2925, "status": "skipped", "path": None,
+                       "size_bytes": None, "total_kbps": None, "encode_time_s": None},
+                      {"name": "720p", "width": 1280, "height": 720,
+                       "target_video_kbps": 1625, "status": "done",
+                       "path": f"{job_id}/720p_vp9.mp4", "size_bytes": 4000,
+                       "total_kbps": 16.0, "encode_time_s": 1.5}]}
+
+
+def test_api_get_ladder_keeps_skipped_rungs(ladder_api):
+    _, outputs = ladder_api
+    manifest = _valid_manifest()
+    _write_manifest(outputs, JOB, json.dumps(manifest))
+    r = api.get(f"/video/ladder/{JOB}")
+    assert r.status_code == 200 and r.json() == manifest
+
+
+@pytest.mark.parametrize("bad_id", [
+    "ladder_" + "A" * 32,            # uppercase hex
+    "ladder_" + "a" * 31,            # too short
+    "ladder_" + "a" * 33,            # too long
+    "ladder_" + "g" * 32,            # not hex
+    "job_" + "a" * 32,               # wrong prefix
+    "ladder_" + "a" * 32 + ".json",
+    "ladder_..",
+    "%2e%2e",                        # "..", URL-encoded
+    "ladder_" + "a" * 32 + "%00",    # NUL byte
+])
+def test_api_get_ladder_rejects_bad_ids(ladder_api, bad_id):
+    r = api.get(f"/video/ladder/{bad_id}")
+    assert r.status_code == 400 and r.json() == BAD_ID_DETAIL   # fixed text, id not echoed
+
+
+# Literal ".." segments ("/video/ladder/..", "ladder_x/../ladder_y") are not here:
+# HTTP clients remove dot segments (RFC 3986, 5.2.4) before sending, so they never
+# reach the server as such; the encoded forms are covered here and above ("%2e%2e").
+@pytest.mark.parametrize("path", [
+    "/video/ladder/..%2F..%2Fetc%2Fpasswd",
+    "/video/ladder/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+    "/video/ladder/ladder_" + "a" * 32 + "%2Fmanifest.json",
+    "/video/ladder/ladder_" + "a" * 32 + "/manifest.json",
+])
+def test_api_get_ladder_traversal_ids_are_400(ladder_api, path):
+    """Ids containing "/" (plain or encoded) reach the check and get 400, like any bad id."""
+    _, outputs = ladder_api
+    _write_manifest(outputs, JOB, json.dumps(_valid_manifest()))   # a real file nearby
+    r = api.get(path)
+    assert r.status_code == 400 and r.json() == BAD_ID_DETAIL
+
+
+def test_api_get_ladder_unknown_id_is_404(ladder_api):
+    r = api.get(f"/video/ladder/{JOB}")   # outputs folder does not even exist
+    assert r.status_code == 404 and r.json() == {"detail": "Ladder not found"}
+
+
+def test_api_get_ladder_folder_without_manifest_is_404(ladder_api):
+    _, outputs = ladder_api
+    (outputs / JOB).mkdir(parents=True)   # e.g. a ladder whose rungs all failed
+    r = api.get(f"/video/ladder/{JOB}")
+    assert r.status_code == 404 and r.json() == {"detail": "Ladder not found"}
+
+
+@pytest.mark.parametrize("text", [
+    "{not json",                          # broken file
+    json.dumps({"job_id": JOB}),          # valid JSON, missing fields
+    json.dumps([1, 2, 3]),                # not an object
+])
+def test_api_get_ladder_bad_manifest_is_generic_500(ladder_api, text):
+    _, outputs = ladder_api
+    _write_manifest(outputs, JOB, text)
+    r = api.get(f"/video/ladder/{JOB}")
+    assert r.status_code == 500 and r.json() == READ_ERROR_DETAIL
+    assert str(outputs) not in r.text
+
+
+def test_api_get_ladder_manifest_of_another_ladder_is_refused(ladder_api):
+    """A manifest whose job_id is another ladder's is never returned.
+
+    Only job_id differs (rung paths are under JOB), so only the job_id check
+    can refuse it.
+    """
+    _, outputs = ladder_api
+    other = "ladder_" + "b" * 32
+    manifest = _valid_manifest()
+    manifest["job_id"] = other
+    _write_manifest(outputs, JOB, json.dumps(manifest))
+    r = api.get(f"/video/ladder/{JOB}")
+    assert r.status_code == 500 and r.json() == READ_ERROR_DETAIL
+    assert other not in r.text
+
+
+@pytest.mark.parametrize("rung_path", [
+    "/outputs/" + JOB + "/720p_vp9.mp4",     # absolute
+    "/etc/passwd",
+    "C:\\outputs\\720p_vp9.mp4",              # Windows absolute
+    "720p_vp9.mp4",                           # no ladder folder
+    "ladder_" + "b" * 32 + "/720p_vp9.mp4",   # another ladder's folder
+    JOB + "/../secret.mp4",                   # leaves the folder
+    JOB + "/sub/720p_vp9.mp4",                # not a plain file name
+    JOB + "/..",
+    JOB + "/",
+])
+def test_api_get_ladder_rung_path_outside_the_ladder_is_refused(ladder_api, rung_path):
+    _, outputs = ladder_api
+    manifest = _valid_manifest()
+    manifest["rungs"][1]["path"] = rung_path
+    _write_manifest(outputs, JOB, json.dumps(manifest))
+    r = api.get(f"/video/ladder/{JOB}")
+    assert r.status_code == 500 and r.json() == READ_ERROR_DETAIL
+    assert rung_path not in r.text
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt",
+                    reason="symlinks need a POSIX file system")
+def test_api_get_ladder_symlink_out_of_outputs_is_refused(ladder_api, tmp_path):
+    """A ladder folder that is a symlink to somewhere else is never read.
+
+    The outside manifest is fully valid for this ladder id (job_id and rung
+    paths match), so only the containment check can refuse it: without that
+    check this test gets 200 and fails.
+    """
+    _, outputs = ladder_api
+    outside = tmp_path / "elsewhere"
+    manifest = _valid_manifest()
+    manifest["source_video"] = "outside_secret.mov"
+    _write_manifest(outside, "x", json.dumps(manifest))
+    outputs.mkdir(parents=True, exist_ok=True)
+    os.symlink(outside / "x", outputs / JOB)
+    r = api.get(f"/video/ladder/{JOB}")
+    assert r.status_code == 500 and r.json() == READ_ERROR_DETAIL
+    assert "outside_secret" not in r.text
+
+
+# ============================================================
 # Real ffmpeg (ffmpeg image only): the effect, not just the command
 # ============================================================
 

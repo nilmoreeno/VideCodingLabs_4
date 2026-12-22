@@ -18,7 +18,8 @@ does **today**. Where something is a rule for new work, it says so.
   P2: `GET /video/codecs` (Ex 1), `POST /video/encode` (Ex 2), `POST /video/encode-compare` (Ex 3),
   `POST /video/ladder` (Ex 4), `POST /video/hls-package` + `/static/player.html` (Ex 5),
   `GET /gui`, `POST /video/upload`, `POST /video/job/encode`, `POST /video/job/ladder`,
-  `GET /video/jobs`, `GET /video/job/{job_id}` (Ex 6; jobs in `services/job_manager.py`)
+  `GET /video/jobs`, `GET /video/job/{job_id}` (Ex 6; jobs in `services/job_manager.py`),
+  `GET /video/ladder/{ladder_id}` (Ex 7, issue #1)
   (all video routes are in `app/routers/video.py`; `/gui` is in `app/main.py`).
 - Layout: `app/` (main, `routers/`, `schemas.py`, `limits.py`, `errors.py`),
   `services/` (S1 code + `ffmpeg_client.py`), `ffmpeg_worker.py`, `tests/`.
@@ -202,6 +203,12 @@ so either can delete the other's files in `/data`). Limits: api 1.5 GB / 2 CPU /
   audio AAC 128k downmixed to stereo `-ac 2` for HLS: the worker adds it only when `output_dir` is set),
   skips rungs taller than the source, writes `outputs/<job_id>/manifest.json`, and reports each rung
   through `on_progress` (for a future background job). Ladder and justification: `docs/exercise4_ladder.md`.
+- `GET /video/ladder/{ladder_id}` (P2 Ex 7): returns that ladder's `manifest.json` as a `LadderResponse`, read in the
+  API (no worker call) by `services/ladder.py: read_manifest()`. The id must match `LADDER_ID_RE`
+  (`ladder_<32 lowercase hex>`, same rule as the worker's `OUTPUT_DIR_RE`; `valid_ladder_id()`) → else 400
+  (route `{ladder_id:path}`, so ids with an encoded or plain `/` also get 400, not 404);
+  no manifest → 404; unreadable/malformed manifest, a symlink out of `OUTPUTS_DIR`, `job_id` != id, or a
+  rung `path` that is not null or `<ladder_id>/<plain file name>` (`_check_manifest()`) → generic 500.
 - Real-ffmpeg tests (skipped in the API image) run in a throwaway ffmpeg container with the API image's
   site-packages mounted read-only on `PYTHONPATH` (the ffmpeg image has no pytest).
 

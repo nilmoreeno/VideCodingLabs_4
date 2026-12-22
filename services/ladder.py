@@ -12,6 +12,7 @@ HLS/DASH. The justification of the ladder is in docs/exercise4_ladder.md.
 """
 import json
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -85,9 +86,70 @@ def gop_frames(fps: Optional[float]) -> int:
     return max(GOP_MIN_FRAMES, min(GOP_MAX_FRAMES, int(round(fps * GOP_SECONDS))))
 
 
+MANIFEST_NAME = "manifest.json"
+
+# The only accepted ladder folder name: what new_job_id() makes (uuid4().hex is
+# 32 lowercase hex digits). Same rule as OUTPUT_DIR_RE in ffmpeg_worker.py.
+LADDER_ID_RE = re.compile(r"ladder_[0-9a-f]{32}")
+
+
 def new_job_id() -> str:
     """Server-made folder name for one ladder run (the worker only accepts this form)."""
     return f"ladder_{uuid.uuid4().hex}"
+
+
+def valid_ladder_id(ladder_id: str) -> bool:
+    """True if `ladder_id` has the exact form made by new_job_id()."""
+    return isinstance(ladder_id, str) and LADDER_ID_RE.fullmatch(ladder_id) is not None
+
+
+def read_manifest(outputs_dir: Path, ladder_id: str) -> Optional[Dict[str, Any]]:
+    """Load <outputs_dir>/<ladder_id>/manifest.json, as written by run_ladder().
+
+    Returns:
+        The manifest, or None if this ladder has no manifest.
+
+    Raises:
+        ValueError: `ladder_id` is not a "ladder_<32 hex>" name, the manifest
+            resolves outside `outputs_dir` (symlink), or its content does not
+            belong to this ladder (see _check_manifest()).
+        OSError, json.JSONDecodeError: the manifest cannot be read or parsed.
+    """
+    if not valid_ladder_id(ladder_id):
+        raise ValueError("invalid ladder id")
+    base = Path(outputs_dir).resolve()
+    path = base / ladder_id / MANIFEST_NAME
+    if not path.is_file():
+        return None
+    # the id cannot contain "/" or "..", but the folder or file could be a symlink
+    if not path.resolve().is_relative_to(base):
+        raise ValueError("manifest outside the outputs folder")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    _check_manifest(manifest, ladder_id)
+    return manifest
+
+
+def _check_manifest(manifest: Any, ladder_id: str) -> None:
+    """Refuse a manifest that run_ladder() could not have written for `ladder_id`.
+
+    run_ladder() writes job_id == folder name and each rung path as
+    "<job_id>/<file name>" (or null for a skipped/failed rung). Anything else
+    (a misplaced manifest, an absolute or "../" path) is never returned.
+
+    Raises:
+        ValueError: the manifest's job_id or a rung path does not match.
+    """
+    if not isinstance(manifest, dict) or manifest.get("job_id") != ladder_id:
+        raise ValueError("manifest job_id does not match the ladder id")
+    prefix = f"{ladder_id}/"
+    for rung in manifest.get("rungs") or []:
+        path = rung.get("path") if isinstance(rung, dict) else None
+        if path is None:
+            continue
+        name = path[len(prefix):] if isinstance(path, str) and path.startswith(prefix) else ""
+        # a plain file name right inside the ladder folder
+        if name in ("", ".", "..") or "/" in name or "\\" in name:
+            raise ValueError("rung path is not inside the ladder folder")
 
 
 def run_ladder(client: Any, video: str, codec: str, start: int, duration: int,
@@ -163,5 +225,5 @@ def run_ladder(client: Any, video: str, codec: str, start: int, duration: int,
     if any(r["status"] == "done" for r in rungs):
         folder = Path(outputs_dir) / job_id
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "manifest.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        (folder / MANIFEST_NAME).write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary

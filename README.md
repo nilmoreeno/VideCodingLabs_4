@@ -50,6 +50,7 @@ Source videos are mounted read-only at `/videos` in both containers (`./videos` 
 - `POST /video/yuv-histogram` – YUV histogram (S2 Ex 8)
 - `GET /video/gop` / `POST /video/gop-compare` – GOP explorer (S2 Ex 9)
 - `GET /video/audio-tracks` – audio tracks (S2 Ex 10)
+- `GET /video/ladder/{ladder_id}` – manifest (rungs, sizes, bitrates, paths relative to `./outputs`) of a ladder made by `POST /video/ladder` (P2 Ex 7)
 
 ## P2 web pages
 
