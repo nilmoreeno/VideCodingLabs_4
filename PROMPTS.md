@@ -282,6 +282,7 @@ Plan corrections:
 - Static files: /outputs/<job_id>/hls/ served for HLS segments and playlists
 - Live curl.exe checks:
   - POST /video/ladder → job_id `ladder_dfe243ad85b845fabee0dfef3bad7efb` (720p, 480p, 360p done, 1080p skipped)
+    *(Hand-in fixes, 2026-12-22: that run used the 720p source, since removed from `videos/`; the evidence was regenerated from 1080p, job `ladder_5378636905944f20b2f759a381cab509`, all 4 rungs, stereo audio.)*
   - POST /video/hls-package → master.m3u8 + 3 renditions (720p/480p/360p)
   - GET /outputs/.../master.m3u8 → valid HLS master playlist with BANDWIDTH/RESOLUTION
   - GET /outputs/.../720p/playlist.m3u8 → valid VOD playlist with 2 segments (6s + 4s)

@@ -26,9 +26,9 @@ Packages an existing encoding ladder (from `POST /video/ladder`) as HLS.
   "job_id": "ladder_...",
   "master_playlist": "ladder_.../hls/master.m3u8",
   "renditions": [
+    {"name": "1080p", "width": 1920, "height": 1080, "bandwidth_bps": 4500000, "playlist": "1080p/playlist.m3u8"},
     {"name": "720p", "width": 1280, "height": 720, "bandwidth_bps": 2500000, "playlist": "720p/playlist.m3u8"},
-    {"name": "480p", "width": 854, "height": 480, "bandwidth_bps": 1200000, "playlist": "480p/playlist.m3u8"},
-    {"name": "360p", "width": 640, "height": 360, "bandwidth_bps": 700000, "playlist": "360p/playlist.m3u8"}
+    ...
   ]
 }
 ```
@@ -46,70 +46,49 @@ A simple HTML5 player using [hls.js](https://github.com/video-dev/hls.js/) that:
 
 ## Live Verification (curl.exe on Windows)
 
-### 1. Create an encoding ladder (10 s segment from 0:60 of BBB 720p)
+> **Regenerated in the hand-in fixes (2026-12-22)** from the **1080p** source, after the
+> stereo-audio fix (commit `502a242`). The first version of this section used
+> `big_buck_bunny_720p_h264.mov` (1080p rung skipped), a file no longer in `videos/`.
+
+### 1. Create an encoding ladder (10 s segment from 0:60 of BBB 1080p)
 
 ```powershell
-curl.exe -X POST "http://127.0.0.1:8000/video/ladder?video=big_buck_bunny_720p_h264.mov&start=60&duration=10&codec=h264"
+curl.exe -X POST "http://127.0.0.1:8000/video/ladder?video=big_buck_bunny_1080p_h264.mov&start=60&duration=10&codec=h264"
 ```
 
-**Response (truncated):**
-```json
-{
-  "job_id": "ladder_dfe243ad85b845fabee0dfef3bad7efb",
-  "source_video": "big_buck_bunny_720p_h264.mov",
-  "codec": "h264",
-  "start": 60,
-  "duration": 10,
-  "source_height": 720,
-  "gop_frames": 48,
-  "gop_seconds": 2,
-  "audio": "aac 128k",
-  "rungs": [
-    {"name": "1080p", "width": 1920, "height": 1080, "target_video_kbps": 4500, "status": "skipped", ...},
-    {"name": "720p", "width": 1280, "height": 720, "target_video_kbps": 2500, "status": "done",
-     "path": "ladder_dfe243ad85b845fabee0dfef3bad7efb/720p_h264.mp4",
-     "size_bytes": 3292523, "total_kbps": 2634.0, "encode_time_s": 3.5},
-    {"name": "480p", "width": 854, "height": 480, "target_video_kbps": 1200, "status": "done",
-     "path": "ladder_dfe243ad85b845fabee0dfef3bad7efb/480p_h264.mp4",
-     "size_bytes": 1671056, "total_kbps": 1336.8, "encode_time_s": 2.4},
-    {"name": "360p", "width": 640, "height": 360, "target_video_kbps": 700, "status": "done",
-     "path": "ladder_dfe243ad85b845fabee0dfef3bad7efb/360p_h264.mp4",
-     "size_bytes": 1039067, "total_kbps": 831.3, "encode_time_s": 1.8}
-  ]
-}
-```
+**Response** (200 in 14.1 s; full file: [ladder_response.json](evidence_ex05/ladder_response.json)):
 
-> **Note:** 1080p rung is skipped because the source is 720p (no upscaling).
+| Rung | Size | Target video kbps | File total kbps | Encode time |
+|------|------|------:|------:|------:|
+| 1080p | 1920x1080 | 4500 | 4642.3 | 5.6 s |
+| 720p | 1280x720 | 2500 | 2651.9 | 3.6 s |
+| 480p | 854x480 | 1200 | 1337.2 | 2.4 s |
+| 360p | 640x360 | 700 | 832.9 | 2.0 s |
+
+`job_id`: `ladder_5378636905944f20b2f759a381cab509`, `source_height`: 1080, GOP 48 frames (2 s),
+`audio`: `aac 128k stereo`. All four rungs are `done` (the source is 1080p, nothing skipped).
 
 ### 2. Package the ladder as HLS
 
 ```powershell
-curl.exe -X POST "http://127.0.0.1:8000/video/hls-package?job_id=ladder_dfe243ad85b845fabee0dfef3bad7efb"
+curl.exe -X POST "http://127.0.0.1:8000/video/hls-package?job_id=ladder_5378636905944f20b2f759a381cab509"
 ```
 
-**Response:**
-```json
-{
-  "job_id": "ladder_dfe243ad85b845fabee0dfef3bad7efb",
-  "master_playlist": "ladder_dfe243ad85b845fabee0dfef3bad7efb/hls/master.m3u8",
-  "renditions": [
-    {"name": "720p", "width": 1280, "height": 720, "bandwidth_bps": 2500000, "playlist": "720p/playlist.m3u8"},
-    {"name": "480p", "width": 854, "height": 480, "bandwidth_bps": 1200000, "playlist": "480p/playlist.m3u8"},
-    {"name": "360p", "width": 640, "height": 360, "bandwidth_bps": 700000, "playlist": "360p/playlist.m3u8"}
-  ]
-}
-```
+**Response:** 200, four renditions 1080p/720p/480p/360p
+([hls_package_response.json](evidence_ex05/hls_package_response.json)).
 
 ### 3. Verify master playlist
 
 ```powershell
-curl.exe -X GET "http://127.0.0.1:8000/outputs/ladder_dfe243ad85b845fabee0dfef3bad7efb/hls/master.m3u8"
+curl.exe -X GET "http://127.0.0.1:8000/outputs/ladder_5378636905944f20b2f759a381cab509/hls/master.m3u8"
 ```
 
-**Output:**
+**Output** ([master_m3u8.txt](evidence_ex05/master_m3u8.txt)):
 ```
 #EXTM3U
 #EXT-X-VERSION:3
+#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080
+1080p/playlist.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720
 720p/playlist.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480
@@ -121,7 +100,7 @@ curl.exe -X GET "http://127.0.0.1:8000/outputs/ladder_dfe243ad85b845fabee0dfef3b
 ### 4. Verify rendition playlist (720p)
 
 ```powershell
-curl.exe -X GET "http://127.0.0.1:8000/outputs/ladder_dfe243ad85b845fabee0dfef3bad7efb/hls/720p/playlist.m3u8"
+curl.exe -X GET "http://127.0.0.1:8000/outputs/ladder_5378636905944f20b2f759a381cab509/hls/720p/playlist.m3u8"
 ```
 
 **Output:**
@@ -237,6 +216,7 @@ if outputs_dir.is_dir():
 | `docs/evidence_ex05/hls_package_response.json` | Full response from POST /video/hls-package |
 | `docs/evidence_ex05/master_m3u8.txt` | Master playlist content |
 | `docs/evidence_ex05/720p_playlist_m3u8.txt` | 720p rendition playlist content |
+| `docs/evidence_ex05/segment_streams.txt` | ffprobe of the first segment of every rendition: H.264 + AAC stereo |
 
 _Hand-in check (2026-12-22): the two screenshots this table listed (`ex05_player.png`,
 `ex05_hls_playback.png`) were never created._
@@ -246,7 +226,10 @@ and link it here._
 
 ## Known Limitations / Open Points
 
-- **Audio channels:** The BBB source has 5.1 audio, kept as-is in the ladder. Apple HLS spec requires stereo AAC. The HLS packaging uses stream copy, so 5.1 audio is preserved in the segments.
+- **Audio channels:** the BBB 1080p source has 5.1 audio. Since the hand-in fixes (commit
+  `502a242`) the ladder downmixes it to stereo AAC 128k (Apple HLS spec item 2.3), and the
+  stream-copy packaging keeps it: every segment is AAC stereo
+  ([segment_streams.txt](evidence_ex05/segment_streams.txt)). No 5.1 track is offered.
 - **hls.js from CDN:** The web player loads hls.js from `cdn.jsdelivr.net`. For offline/air-gapped use, the library should be bundled locally.
 - **Segment duration:** Fixed at 6 s (3 GOPs). Could be made configurable if needed.
 - **No DASH:** Only HLS is implemented. DASH would require a separate packaging operation or extending the existing one with a format parameter.

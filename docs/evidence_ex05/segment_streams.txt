@@ -1,0 +1,24 @@
+== 1080p/seg_00000.ts
+program|stream|codec_name=h264|codec_type=video|width=1920|height=1080
+stream|codec_name=aac|codec_type=audio|channels=2|channel_layout=stereo
+
+stream|codec_name=h264|codec_type=video|width=1920|height=1080
+stream|codec_name=aac|codec_type=audio|channels=2|channel_layout=stereo
+== 720p/seg_00000.ts
+program|stream|codec_name=h264|codec_type=video|width=1280|height=720
+stream|codec_name=aac|codec_type=audio|channels=2|channel_layout=stereo
+
+stream|codec_name=h264|codec_type=video|width=1280|height=720
+stream|codec_name=aac|codec_type=audio|channels=2|channel_layout=stereo
+== 480p/seg_00000.ts
+program|stream|codec_name=h264|codec_type=video|width=854|height=480
+stream|codec_name=aac|codec_type=audio|channels=2|channel_layout=stereo
+
+stream|codec_name=h264|codec_type=video|width=854|height=480
+stream|codec_name=aac|codec_type=audio|channels=2|channel_layout=stereo
+== 360p/seg_00000.ts
+program|stream|codec_name=h264|codec_type=video|width=640|height=360
+stream|codec_name=aac|codec_type=audio|channels=2|channel_layout=stereo
+
+stream|codec_name=h264|codec_type=video|width=640|height=360
+stream|codec_name=aac|codec_type=audio|channels=2|channel_layout=stereo
