@@ -1,0 +1,76 @@
+P2 Ex 6 live check, 2026-12-22T14:40:38Z, curl.exe against docker compose (api + ffmpeg)
+Upload clip: 6 s of BBB 1080p from 0:60 (x264 CRF 23, AAC 5.1), 1380325 bytes
+
+== 1. GET /gui
+HTTP 200, 38323 bytes
+
+== 2. POST /video/upload
+{"filename":"demo_bbb_6s.mp4","size_bytes":1380325}
+HTTP 200
+-- same name again (expect 409)
+{"detail":"A video named 'demo_bbb_6s.mp4' already exists. Rename the file and upload it again."}
+HTTP 409
+-- GET /video/list
+{"videos":[{"name":"big_buck_bunny_1080p_h264.mov","size_bytes":725106140},{"name":"demo_bbb_6s.mp4","size_bytes":1380325}]}
+
+== 3. POST /video/job/encode (vp9, 1000 kbps, 0-6 s of the upload)
+{"job_id":"job_1f42834ef7d5","status":"pending","message":"Job started"}
+
+== 4. POST /video/job/ladder (h264, 0-6 s of the upload)
+{"job_id":"job_f1ae9b3c796d","status":"pending","message":"Job started"}
+
+== 5. Progress (polling GET /video/job/{id} every 2 s)
+t=0s encode: "status":"running","progress":0 | ladder: "status":"running","progress":0,"rungs_done":0,"rungs_total":0
+t=2s encode: "status":"running","progress":0 | ladder: "status":"running","progress":0,"rungs_done":0,"rungs_total":0
+t=4s encode: "status":"running","progress":0 | ladder: "status":"running","progress":25,"rungs_done":1,"rungs_total":4
+t=6s encode: "status":"running","progress":0 | ladder: "status":"running","progress":25,"rungs_done":1,"rungs_total":4
+t=8s encode: "status":"running","progress":0 | ladder: "status":"running","progress":50,"rungs_done":2,"rungs_total":4
+t=10s encode: "status":"running","progress":0 | ladder: "status":"running","progress":75,"rungs_done":3,"rungs_total":4
+t=12s encode: "status":"running","progress":0 | ladder: "status":"done","progress":100,"rungs_done":4,"rungs_total":4
+t=14s encode: "status":"running","progress":0 | ladder: "status":"done","progress":100,"rungs_done":4,"rungs_total":4
+t=16s encode: "status":"running","progress":0 | ladder: "status":"done","progress":100,"rungs_done":4,"rungs_total":4
+t=18s encode: "status":"running","progress":0 | ladder: "status":"done","progress":100,"rungs_done":4,"rungs_total":4
+t=20s encode: "status":"running","progress":0 | ladder: "status":"done","progress":100,"rungs_done":4,"rungs_total":4
+t=22s encode: "status":"running","progress":0 | ladder: "status":"done","progress":100,"rungs_done":4,"rungs_total":4
+t=24s encode: "status":"done","progress":100 | ladder: "status":"done","progress":100,"rungs_done":4,"rungs_total":4
+
+-- final encode job
+{"job_id":"job_1f42834ef7d5","type":"encode","video":"demo_bbb_6s.mp4","codec":"vp9","bitrate":1000,"start":0,"duration":6,"status":"done","progress":100,"rungs_done":0,"rungs_total":0,"ladder_job_id":null,"output_file":"job_job_1f42834ef7d5/video_encode_vp9_cd2ea6d1b0174ffc91a04310c22be6d5.webm","error_code":null,"error":null,"created_at":"2026-12-22T14:40:39.080220+00:00","updated_at":"2026-12-22T14:41:05.621636+00:00"}
+-- final ladder job
+{"job_id":"job_f1ae9b3c796d","type":"ladder","video":"demo_bbb_6s.mp4","codec":"h264","bitrate":null,"start":0,"duration":6,"status":"done","progress":100,"rungs_done":4,"rungs_total":4,"ladder_job_id":"ladder_feace43fc20648f4ba9eb816f9f4051e","output_file":null,"error_code":null,"error":null,"created_at":"2026-12-22T14:40:39.246508+00:00","updated_at":"2026-12-22T14:40:51.259681+00:00"}
+
+== 6. Playback (what the GUI's <video> and hls.js request)
+-- single-codec job result (Range 0-1023)
+HTTP 206, video/webm, 1024 bytes  /outputs/job_job_1f42834ef7d5/video_encode_vp9_cd2ea6d1b0174ffc91a04310c22be6d5.webm
+-- ladder rendition MP4s (from manifest.json)
+"path": "ladder_feace43fc20648f4ba9eb816f9f4051e/1080p_h264.mp4"
+"path": "ladder_feace43fc20648f4ba9eb816f9f4051e/720p_h264.mp4"
+"path": "ladder_feace43fc20648f4ba9eb816f9f4051e/480p_h264.mp4"
+"path": "ladder_feace43fc20648f4ba9eb816f9f4051e/360p_h264.mp4"
+HTTP 206, video/mp4, 1024 bytes  /outputs/ladder_feace43fc20648f4ba9eb816f9f4051e/1080p_h264.mp4
+HTTP 206, video/mp4, 1024 bytes  /outputs/ladder_feace43fc20648f4ba9eb816f9f4051e/720p_h264.mp4
+HTTP 206, video/mp4, 1024 bytes  /outputs/ladder_feace43fc20648f4ba9eb816f9f4051e/480p_h264.mp4
+HTTP 206, video/mp4, 1024 bytes  /outputs/ladder_feace43fc20648f4ba9eb816f9f4051e/360p_h264.mp4
+-- HLS: POST /video/hls-package?job_id=ladder_feace43fc20648f4ba9eb816f9f4051e (the GUI's 'Play HLS' button)
+{"job_id":"ladder_feace43fc20648f4ba9eb816f9f4051e","master_playlist":"ladder_feace43fc20648f4ba9eb816f9f4051e/hls/master.m3u8","renditions":[{"name":"1080p","width":1920,"height":1080,"bandwidth_bps":4500000,"playlist":"1080p/playlist.m3u8"},{"name":"720p","width":1280,"height":720,"bandwidth_bps":2500000,"playlist":"720p/playlist.m3u8"},{"name":"480p","width":854,"height":480,"bandwidth_bps":1200000,"playlist":"480p/playlist.m3u8"},{"name":"360p","width":640,"height":360,"bandwidth_bps":700000,"playlist":"360p/playlist.m3u8"}]}
+HTTP 200
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080
+1080p/playlist.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720
+720p/playlist.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480
+480p/playlist.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=700000,RESOLUTION=640x360
+360p/playlist.m3u8
+
+HTTP 206, application/vnd.apple.mpegurl, 144 bytes  /outputs/ladder_feace43fc20648f4ba9eb816f9f4051e/hls/720p/playlist.m3u8
+HTTP 206, application/octet-stream, 1024 bytes  /outputs/ladder_feace43fc20648f4ba9eb816f9f4051e/hls/720p/seg_00000.ts
+-- uploaded source
+HTTP 206, video/mp4, 1024 bytes  /uploads/demo_bbb_6s.mp4
+-- refused: traversal / listing / hidden
+HTTP 404  /outputs/../videos/big_buck_bunny_1080p_h264.mov
+HTTP 404  /outputs/
+HTTP 404  /outputs/ladder_feace43fc20648f4ba9eb816f9f4051e/
+HTTP 404  /uploads/.gitkeep
