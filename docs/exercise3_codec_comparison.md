@@ -87,6 +87,14 @@ the reason are kept in `codec_wars_final.json` (`replaced_rows`).
   are given without a stream specifier, so they also apply to the Vorbis audio: VP9's audio
   dropped from about 1 Mbps to about 120 kbps when they were removed. Found, not fixed (see
   agent_incidents.md).
+  *Fixed later in the hand-in fixes (2026-12-22):* VP8 now uses `-minrate:v`/`-maxrate:v`.
+  Checked with the worker's exact VP8 arguments on BBB 1080p 60-63 s at 1000k: the VP8
+  **video stream is byte-identical** (same MD5), only the audio changes (1001 -> 114 kbps)
+  ([vp8_audio_fix_check.txt](evidence_ex03/vp8_audio_fix_check.txt)). So the VP8 numbers
+  above, which are video-stream numbers, still hold and were **not re-measured**. They were
+  measured with the code of commit `7bec904` (the run, 2026-12-20 23:23 UTC, was made on the
+  working tree just before that commit), i.e. with the unqualified `-minrate`/`-maxrate`
+  shown in the settings table.
 - **One clip, one run.** 20 s of an animated film, measured once (the encoders are
   deterministic here: the VP9 re-run gave a byte-identical video stream to the plain-ffmpeg
   test). Timings depend on the machine and the 8-CPU budget.

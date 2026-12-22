@@ -168,10 +168,14 @@ _ENCODE_CODEC_OPTS_CBR = {
              ["-b:v", "{bitrate}k", "-maxrate", "{bitrate}k", "-bufsize", "{bufsize}k",
               "-preset", "veryfast", "-pix_fmt", "yuv420p",
               "-pass", "2", "-passlogfile", "{logfile}"]),
+    # vp8: 2-pass CBR. -minrate:v/-maxrate:v (fixed in the hand-in fixes): without
+    # ":v" they also reached the Vorbis encoder, which then made ~1 Mbps of audio.
+    # Measured on BBB 1080p 60-63 s at 1000k: video stream byte-identical (same MD5),
+    # audio 1001 -> 114 kbps. See docs/exercise3_codec_comparison.md.
     "vp8":("libvpx", ".webm",
-            ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+            ["-b:v", "{bitrate}k", "-minrate:v", "{bitrate}k", "-maxrate:v", "{bitrate}k",
              "-deadline", "good", "-cpu-used", "2", "-pass", "1", "-passlogfile", "{logfile}"],
-            ["-b:v", "{bitrate}k", "-minrate", "{bitrate}k", "-maxrate", "{bitrate}k",
+            ["-b:v", "{bitrate}k", "-minrate:v", "{bitrate}k", "-maxrate:v", "{bitrate}k",
              "-deadline", "good", "-cpu-used", "2", "-pass", "2", "-passlogfile", "{logfile}"]),
     # vp9 (changed in P2 Ex 3b): 2-pass VBR, -b:v only. Measured on BBB 1080p
     # 0-20 s at 1000k (8 threads): -b:v = -minrate = -maxrate gave 1490 kbps

@@ -216,7 +216,7 @@ _ENCODER_INFO = {
         "-threads {n}", "mp4"),
     EncodeCodec.vp8: _EncoderInfo(
         "libvpx", "-deadline good -cpu-used 2",
-        "2-pass CBR: -b:v = -minrate = -maxrate = target",
+        "2-pass CBR: -b:v = -minrate:v = -maxrate:v = target",
         "-threads {n}", "webm"),
     EncodeCodec.vp9: _EncoderInfo(
         "libvpx-vp9", "-deadline good -cpu-used 2",

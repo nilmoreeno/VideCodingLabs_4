@@ -1989,6 +1989,54 @@ def test_codecs_reports_threads_and_cpu_limit(codecs_worker_all, monkeypatch):
     assert (body["encode_threads"], body["cpu_limit"]) == (8, 8.0)
 
 
+def test_video_encode_vp8_rate_options_video_only(encode_worker):
+    """VP8 2-pass CBR: -minrate/-maxrate only for the video stream (":v").
+
+    Unqualified they also reached libvorbis, which then made ~1 Mbps of audio
+    (docs/evidence_ex03/vp8_audio_fix_check.txt). The audio stays -b:a 128k.
+    """
+    base, fake, _, _ = encode_worker
+    assert _encode(base, codec="vp8", bitrate=1000, duration=2).status_code == 200
+    assert len(fake.commands) == 2
+    for cmd in fake.commands:
+        assert cmd[cmd.index("-minrate:v") + 1] == "1000k"
+        assert cmd[cmd.index("-maxrate:v") + 1] == "1000k"
+        assert "-minrate" not in cmd and "-maxrate" not in cmd
+    pass2 = fake.commands[1]
+    assert (pass2[pass2.index("-c:a") + 1], pass2[pass2.index("-b:a") + 1]) == ("libvorbis", "128k")
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+                    reason="ffmpeg is only installed in the ffmpeg image")
+def test_video_encode_vp8_audio_bitrate_real_ffmpeg(tmp_path, monkeypatch):
+    """Effect test: VP8 at 300 kbps keeps its Vorbis audio near 128k, not at the video rate."""
+    monkeypatch.setattr(ffmpeg_worker, "_codecs_cache", None)   # detect the real encoders
+    server, base, videos_dir, data_dir = _start_worker(tmp_path, monkeypatch)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error",
+             "-f", "lavfi", "-i", "testsrc2=duration=3:size=320x240:rate=24",
+             "-f", "lavfi", "-i", "anoisesrc=duration=3:color=white:amplitude=0.5",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-b:a", "320k", "-shortest", str(videos_dir / "clip.mov")],
+            check=True, timeout=60)
+        r = requests.post(f"{base}/video/encode", json={
+            "input_video": "clip.mov", "output_file": "out.webm", "codec": "vp8",
+            "start": 0, "duration": 3, "bitrate": 1000}, timeout=120)
+        assert r.status_code == 200, r.text
+        out = data_dir / "out.webm"
+        sizes = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+             "packet=size", "-of", "csv=p=0", str(out)],
+            capture_output=True, text=True, check=True, timeout=60).stdout.split()
+        audio_kbps = sum(int(s) for s in sizes) * 8 / 3 / 1000
+        # white noise: with the old unqualified options Vorbis used the 1000k minrate
+        assert 60 < audio_kbps < 200, audio_kbps
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_video_encode_vp9_bitrate_is_2pass_vbr(encode_worker):
     """P2 Ex 3b: VP9 at a bitrate is 2-pass VBR (-b:v only, no -minrate/-maxrate).
 

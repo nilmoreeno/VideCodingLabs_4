@@ -307,6 +307,8 @@ the ex03 OpenCode log. Fixed in this task at the user's request.
 
 ### Found, not fixed
 1. VP8 WebM outputs carry ~1 Mbps Vorbis audio (likely `-minrate/-maxrate` without `:v`).
+   *Fixed in the hand-in fixes (2026-12-22):* `-minrate:v`/`-maxrate:v`; confirmed as the cause
+   (audio 1001 -> 114 kbps, VP8 video stream byte-identical, `evidence_ex03/vp8_audio_fix_check.txt`).
 2. With the normal limits, one AV1 encode at lp=2 uses ~245 of 512 PIDs: two concurrent AV1
    jobs (`/video/encode`, ladder) would hit the limit.
 3. `av1_aom` 2-pass options (`-minrate = -maxrate`) were not run in this task either.

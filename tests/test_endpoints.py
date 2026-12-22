@@ -2523,7 +2523,9 @@ def test_encode_compare_presets_match_worker():
         # libvpx CBR is exactly -minrate = -maxrate = -b:v (VP8); VP9 is VBR (Ex 3b)
         if info.encoder.startswith("libvpx"):
             mode = info.rate_control.split(":")[0]          # e.g. "2-pass CBR"
-            assert mode.endswith("CBR") == ("-minrate" in pass2), (codec, mode)
+            assert mode.endswith("CBR") == ("-minrate:v" in pass2), (codec, mode)
+            # never unqualified: it would also reach the audio encoder (hand-in fixes)
+            assert "-minrate" not in pass2 and "-maxrate" not in pass2, codec
         if codec.value == "hevc":
             assert "-preset" not in pass1 + pass2 and "preset=" not in args
         else:

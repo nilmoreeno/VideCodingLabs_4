@@ -1,0 +1,19 @@
+VP8 audio fix (hand-in fixes, 2026-12-22): -minrate/-maxrate -> -minrate:v/-maxrate:v
+Run: docker compose run --rm --no-deps -v "<scratch>:/s:ro" --entrypoint sh ffmpeg /s/vp8_check.sh
+(script: vp8_audio_fix_check.sh; same arguments as the worker's 2-pass VP8, 2 threads,
+BBB 1080p 60-63 s, 1000k target, ffmpeg 5.1 / libvpx 1.12.0)
+
+== old: file 615883 bytes
+   video md5: MD5=8db0e482ad651226da6b2603e376aa84
+   audio md5: MD5=009d510465660445331b09eade801ba7
+   v stream: 230401 bytes = 614.4 kbps
+   a stream: 375514 bytes = 1001.4 kbps
+== fixed: file 282903 bytes
+   video md5: MD5=8db0e482ad651226da6b2603e376aa84
+   audio md5: MD5=8cf8707807cded9d3e8e5f2906a8f6bc
+   v stream: 230401 bytes = 614.4 kbps
+   a stream: 42566 bytes = 113.5 kbps
+
+Result: the VP8 video stream is byte-identical (same MD5); only the Vorbis audio changes
+(1001.4 -> 113.5 kbps). The Ex 3 VP8 video measurements (video-stream size, bitrate, VMAF)
+are not affected. (614 kbps video on a 3 s segment: 2-pass on a very short clip; not an Ex 3 number.)
