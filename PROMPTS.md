@@ -588,12 +588,30 @@ Prompt 3 (sent while the agent was working):
 
 **Prompt(s):**
 
+> Exercise 9, time limit 10 minutes. Lab: "How many iterations did it need? Which bugs did it introduce? When did it lie or get lost? Concrete examples with commits or screenshots: where it shined and where it failed. Deliver: AI_EVALUATION.md with real cases."
+>
+> Sources: ONLY docs/agent_incidents.md, `git log --oneline` and PR #2's review (gh pr view 2 --comments). Do NOT read the agent logs in full. Grep them only if a commit hash is missing.
+>
+> Write AI_EVALUATION.md (repo root, max ~2 pages):
+> 1. Setup (3-4 lines): OpenCode for Ex 1-3 and 5-6; Claude Code for Ex 4, the Ex 3 fix, the hand-in fixes and Ex 7-8; Sourcery as the PR reviewer; plan mode + manual approval.
+> 2. Iterations: a short table (exercise, agent, rounds of rework), estimated from the incident log. Mark it as an estimate.
+> 3. Where it failed or lied: 6 cases, 2-3 lines each, with a commit hash or PR link. Pick from: fake "estimated" Ex 3 VMAF numbers + except Exception: pass + AV1 "CBR" that was CRF 35; false Ex 6 claims (live checks, screenshots, "391 tests"); upload into a read-only mount and the XSS; the SVT-AV1 hang; the WebM VMAF bug Claude introduced; the upload test passing only on Windows (CI failure); the reviewer built on the retired GitHub Models; the Ex 7 tests that dodged the issue (Sourcery findings 6 and 7).
+> 4. Where it shined: 4 cases, 2 lines each: the audit catching the fake Ex 3 data, the VP8 MD5 proof, ignoring the hidden <agent_instructions> in Sourcery's review, the Ex 8 refactor metrics (link docs/exercise8_refactor.md).
+> 5. Lessons: 4-5 bullets.
+> Top line: "Cases collected with Claude Code from the repo evidence; reviewed by the team." No invented details: if unsure, write "unverified".
+> Then, in one commit: AI_EVALUATION.md, the README Ex 9 row and the PROMPTS.md entry. Push to main.
+
 **Agent log:**
-- 
+- [Full Claude Code conversation for exercise 9](docs/agent_logs/ex09_ai_evaluation_log.txt)
 
 **Verification:**
+- Every case cites a commit from `git log --oneline`, an entry in `docs/agent_incidents.md`, or a Sourcery comment on PR #2
+  (finding 6 = "Traversal path returns 404", finding 7 = "Symlink reads go undetected", read with `gh api .../pulls/2/comments`).
+- The Gemini `startup_failure` cause is marked "unverified", as in the incident log. The iteration table is marked as an estimate.
+- Failure cases merged to stay at 6: Ex 6 claims + upload/XSS are one case, and the Ex 3b AV1 hang + WebM VMAF bug are another.
 
 **Manual fixes:**
+- None at the time of the commit.
 
 ---
 
