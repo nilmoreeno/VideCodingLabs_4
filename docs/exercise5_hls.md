@@ -8,10 +8,6 @@
 
 ![Player switching quality](ex05_quality_switch.gif)
 
-_Placeholder: `docs/ex05_quality_switch.gif`, the web player on ladder
-`ladder_5378636905944f20b2f759a381cab509`, switched by hand from 1080p down to 360p and
-back, showing the quality label and the picture change._
-
 ## Endpoints
 
 ### POST /video/hls-package
