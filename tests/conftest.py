@@ -15,6 +15,19 @@ REAL_ENV = {key: os.environ.get(key) for key in ("VIDEOS_DIR", "UPLOADS_DIR")}
 
 
 @pytest.fixture(autouse=True)
+def _isolated_job_store_and_outputs(tmp_path, monkeypatch):
+    """Per-test OUTPUTS_DIR and job store.
+
+    Without this, GUI job tests ran their background threads against the
+    real ./outputs mount and /data/jobs.json, leaving fake results there.
+    """
+    from services import job_manager
+    monkeypatch.setenv("OUTPUTS_DIR", str(tmp_path / "outputs"))
+    monkeypatch.setattr(job_manager, "_job_manager",
+                        job_manager.JobManager(storage_path=str(tmp_path / "jobs.json")))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_uploads_dir(tmp_path, monkeypatch):
     """Point UPLOADS_DIR (API env and worker module) at a per-test tmp dir."""
     uploads = tmp_path / "uploads"

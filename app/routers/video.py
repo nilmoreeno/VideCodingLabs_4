@@ -32,7 +32,7 @@ from fastapi import APIRouter, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from app.errors import public_error
+from app.errors import logger, public_error
 from app.limits import image_job, MAX_VIDEO_UPLOAD_BYTES
 from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoResponse,
                          VideoListResponse, VideoTracksResponse, MotionVectorsResponse,
@@ -1115,7 +1115,10 @@ def start_encode_job(
             shutil.move(str(output_path), str(final_path))
             job_manager.set_done(job.job_id, output_file=str(final_path.relative_to(outputs_dir)))
         except Exception as e:
-            job_manager.set_failed(job.job_id, str(e))
+            # Full exception (stderr, paths) only in the server log; the job
+            # keeps a fixed public message (services/job_manager.py JOB_ERRORS)
+            logger.error("Encode job %s failed", job.job_id, exc_info=e)
+            job_manager.set_failed(job.job_id, "encode_failed")
 
     import threading
     thread = threading.Thread(target=run_encode, daemon=True)
@@ -1193,7 +1196,8 @@ def start_ladder_job(
             )
             job_manager.set_done(job.job_id, ladder_job_id=result["job_id"])
         except Exception as e:
-            job_manager.set_failed(job.job_id, str(e))
+            logger.error("Ladder job %s failed", job.job_id, exc_info=e)   # details: server log only
+            job_manager.set_failed(job.job_id, "ladder_failed")
 
     import threading
     thread = threading.Thread(target=run_ladder_job, daemon=True)

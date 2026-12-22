@@ -13,6 +13,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# Public error codes and messages for failed jobs. GET /video/job(s) returns
+# only these: the exception (stderr, paths, worker messages) is logged on the
+# server by the caller and never stored in a job (Ex 10 rule: never return
+# stderr, paths or commands to the client).
+JOB_ERRORS = {
+    "encode_failed": "Encoding failed. See the server logs for details.",
+    "ladder_failed": "Ladder encoding failed. See the server logs for details.",
+    "job_failed": "The job failed. See the server logs for details.",
+}
+
 
 @dataclass
 class Job:
@@ -30,7 +40,8 @@ class Job:
     rungs_total: int = 0
     ladder_job_id: Optional[str] = None
     output_file: Optional[str] = None
-    error: Optional[str] = None
+    error_code: Optional[str] = None   # a key of JOB_ERRORS
+    error: Optional[str] = None        # JOB_ERRORS[error_code], never exception text
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -39,7 +50,17 @@ class Job:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Job":
-        return cls(**data)
+        """Job from stored JSON; unknown keys dropped, stored errors made generic.
+
+        Jobs saved before the error codes existed held the raw exception text
+        in "error"; it is replaced so it can never be returned.
+        """
+        known = {f for f in cls.__dataclass_fields__}
+        job = cls(**{k: v for k, v in data.items() if k in known})
+        if job.error is not None or job.error_code is not None:
+            job.error_code = job.error_code if job.error_code in JOB_ERRORS else "job_failed"
+            job.error = JOB_ERRORS[job.error_code]
+        return job
 
 
 class JobManager:
@@ -134,9 +155,15 @@ class JobManager:
             updates["output_file"] = output_file
         return self.update_job(job_id, **updates)
 
-    def set_failed(self, job_id: str, error: str) -> Optional[Job]:
-        """Mark job as failed."""
-        return self.update_job(job_id, status="failed", error=error, progress=100)
+    def set_failed(self, job_id: str, error_code: str) -> Optional[Job]:
+        """Mark job as failed with a public error code (a key of JOB_ERRORS).
+
+        Only the code and its fixed message are stored; log the exception
+        before calling this. An unknown code becomes "job_failed".
+        """
+        code = error_code if error_code in JOB_ERRORS else "job_failed"
+        return self.update_job(job_id, status="failed", error_code=code,
+                               error=JOB_ERRORS[code], progress=100)
 
     def delete_job(self, job_id: str) -> bool:
         """Delete a job."""

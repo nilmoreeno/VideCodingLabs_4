@@ -3012,3 +3012,79 @@ def test_media_missing_directory_is_404(tmp_path, monkeypatch):
     """Before ./outputs exists the route answers 404 instead of failing."""
     monkeypatch.setenv("OUTPUTS_DIR", str(tmp_path / "not-yet"))
     assert client.get("/outputs/anything.mp4").status_code == 404
+
+
+# ============================================================
+# P2 Ex 6: failed jobs return only a generic message and code
+# ============================================================
+
+SECRET_ERROR = ("ffmpeg exited 1: [libx264] stderr /data/video_encode_secret.mp4 "
+                "Traceback (most recent call last) /videos/clip.mp4")
+
+
+def _wait_for_job(job_id, timeout_s=5.0):
+    """Poll GET /video/job/{id} until the background thread has finished."""
+    import time
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        job = client.get(f"/video/job/{job_id}").json()
+        if job["status"] in ("done", "failed"):
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not finish")
+
+
+def _assert_no_details(text):
+    for leak in ("ffmpeg exited", "stderr", "Traceback", "/data", "/videos", "secret", "libx264"):
+        assert leak not in text, leak
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_failed_encode_job_returns_generic_error(mock_get_client, videos, caplog):
+    """The exception goes to the server log only; the job shows a fixed message and code."""
+    mock_get_client.return_value.get_codecs.return_value = {"codecs": {"h264": True}}
+    mock_get_client.return_value.encode_video.side_effect = RuntimeError(SECRET_ERROR)
+
+    job_id = client.post("/video/job/encode", data={"video": "clip.mp4", "codec": "h264"}).json()["job_id"]
+    job = _wait_for_job(job_id)
+    assert job["status"] == "failed"
+    assert job["error_code"] == "encode_failed"
+    assert job["error"] == "Encoding failed. See the server logs for details."
+    _assert_no_details(client.get(f"/video/job/{job_id}").text)
+    _assert_no_details(client.get("/video/jobs").text)
+    assert SECRET_ERROR in caplog.text            # logged on the server
+
+
+@patch("app.routers.video.run_ladder")
+@patch(VIDEO_CLIENT_PATCH)
+def test_failed_ladder_job_returns_generic_error(mock_get_client, mock_run_ladder, videos, caplog):
+    """Same for the ladder job."""
+    mock_get_client.return_value.get_codecs.return_value = {"codecs": {"h264": True}}
+    mock_get_client.return_value.probe_video.return_value = INFO_PROBE
+    mock_run_ladder.side_effect = RuntimeError(SECRET_ERROR)
+
+    job_id = client.post("/video/job/ladder", data={"video": "clip.mp4", "codec": "h264"}).json()["job_id"]
+    job = _wait_for_job(job_id)
+    assert job["status"] == "failed"
+    assert job["error_code"] == "ladder_failed"
+    _assert_no_details(client.get(f"/video/job/{job_id}").text)
+    assert SECRET_ERROR in caplog.text
+
+
+def test_job_store_never_keeps_exception_text(tmp_path):
+    """Unknown codes become job_failed; raw errors saved by the old code are replaced on load."""
+    from services.job_manager import JOB_ERRORS, JobManager
+    store = tmp_path / "jobs.json"
+    manager = JobManager(storage_path=str(store))
+    job = manager.create_job("encode", "clip.mp4")
+    manager.set_failed(job.job_id, SECRET_ERROR)                 # misuse: text instead of a code
+    assert manager.get_job(job.job_id).error_code == "job_failed"
+    assert manager.get_job(job.job_id).error == JOB_ERRORS["job_failed"]
+    _assert_no_details(store.read_text())
+
+    legacy = {"job_legacy": {"job_id": "job_legacy", "type": "encode", "video": "clip.mp4",
+                             "status": "failed", "error": SECRET_ERROR, "old_field": 1}}
+    store.write_text(json.dumps(legacy))
+    loaded = JobManager(storage_path=str(store)).get_job("job_legacy")
+    assert loaded.error_code == "job_failed"
+    _assert_no_details(json.dumps(loaded.to_dict()))
