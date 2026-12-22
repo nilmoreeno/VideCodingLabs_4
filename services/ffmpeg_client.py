@@ -170,34 +170,9 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
-        if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        output_filename = f"video_resize_{uuid.uuid4().hex}.mp4"
-        output_path = self.shared_data_dir / output_filename
-        try:
-            response = requests.post(
-                f"{self.base_url}/video/resize",
-                json={"input_video": video, "output_file": output_filename,
-                      "width": width, "height": height,
-                      "start": start, "duration": duration},
-                timeout=self.VIDEO_HTTP_TIMEOUT_S,
-            )
-            try:
-                result = response.json()
-            except ValueError:
-                result = {}
-            if response.status_code != 200 or not result.get("success"):
-                raise RuntimeError(f"FFmpeg /video/resize failed: HTTP "
-                                   f"{response.status_code} {result.get('error')}")
-            if not output_path.is_file() or output_path.stat().st_size == 0:
-                raise RuntimeError("FFmpeg /video/resize produced no output")
-            return output_path
-        except requests.RequestException as e:
-            self._cleanup(output_filename)
-            raise RuntimeError(f"FFmpeg worker /video/resize unreachable: {e}") from e
-        except Exception:
-            self._cleanup(output_filename)
-            raise
+        return self._post_for_output(
+            "/video/resize", "video_resize", video,
+            {"width": width, "height": height, "start": start, "duration": duration})
 
     def chroma_video(self, video: str, subsampling: str,
                      start: int = 0, duration: int = 10) -> Tuple[Path, Dict[str, Any]]:
@@ -212,38 +187,17 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
-        if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        output_filename = f"video_chroma_{uuid.uuid4().hex}.mp4"
-        output_path = self.shared_data_dir / output_filename
-        try:
-            response = requests.post(
-                f"{self.base_url}/video/chroma",
-                json={"input_video": video, "output_file": output_filename,
-                      "subsampling": subsampling,
-                      "start": start, "duration": duration},
-                timeout=self.VIDEO_HTTP_TIMEOUT_S,
-            )
-            try:
-                result = response.json()
-            except ValueError:
-                result = {}
-            if response.status_code != 200 or not result.get("success"):
-                raise RuntimeError(f"FFmpeg /video/chroma failed: HTTP "
-                                   f"{response.status_code} {result.get('error')}")
-            if not output_path.is_file() or output_path.stat().st_size == 0:
-                raise RuntimeError("FFmpeg /video/chroma produced no output")
+        def probe_info(result):
             keys = ("pix_fmt", "width", "height", "frames", "duration", "size_bytes")
             info = {key: result.get(key) for key in keys}
             if None in info.values():
                 raise RuntimeError("FFmpeg /video/chroma returned no probe data")
-            return output_path, info
-        except requests.RequestException as e:
-            self._cleanup(output_filename)
-            raise RuntimeError(f"FFmpeg worker /video/chroma unreachable: {e}") from e
-        except Exception:
-            self._cleanup(output_filename)
-            raise
+            return info
+
+        return self._post_for_output(
+            "/video/chroma", "video_chroma", video,
+            {"subsampling": subsampling, "start": start, "duration": duration},
+            parse=probe_info)
 
     # The worker's /video/bbb-container runs up to 5 ffmpeg/ffprobe steps
     # (worst case ~225 s, BBB_* constants in ffmpeg_worker.py); wait longer
@@ -261,33 +215,79 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
+        return self._post_for_output("/video/bbb-container", "video_bbb", video,
+                                     {"start": start}, timeout=self.BBB_HTTP_TIMEOUT_S)
+
+    def _post_for_output(self, endpoint: str, prefix: str, video: str,
+                         params: Dict[str, Any], timeout: Optional[int] = None,
+                         parse=None):
+        """Call a worker operation that writes one MP4 into the shared data dir.
+
+        Sends {"input_video": video, "output_file": "<prefix>_<uuid>.mp4",
+        **params} to endpoint and checks the answer and the output file.
+        Returns the output path, or (path, parse(result)) when parse is given.
+        On any failure (including one raised by parse) the output is deleted.
+        P2 Ex 8: this block was repeated in 6 methods.
+
+        Raises:
+            RuntimeError: worker not configured, unreachable or failing.
+        """
         if not self.base_url:
             raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        output_filename = f"video_bbb_{uuid.uuid4().hex}.mp4"
+        output_filename = f"{prefix}_{uuid.uuid4().hex}.mp4"
         output_path = self.shared_data_dir / output_filename
         try:
             response = requests.post(
-                f"{self.base_url}/video/bbb-container",
-                json={"input_video": video, "output_file": output_filename,
-                      "start": start},
-                timeout=self.BBB_HTTP_TIMEOUT_S,
+                f"{self.base_url}{endpoint}",
+                json={"input_video": video, "output_file": output_filename, **params},
+                timeout=timeout or self.VIDEO_HTTP_TIMEOUT_S,
             )
             try:
                 result = response.json()
             except ValueError:
                 result = {}
-            if response.status_code != 200 or not result.get("success"):
-                raise RuntimeError(f"FFmpeg /video/bbb-container failed: HTTP "
-                                   f"{response.status_code} {result.get('error')}")
+            if not isinstance(result, dict) or response.status_code != 200 \
+                    or not result.get("success"):
+                error = result.get("error") if isinstance(result, dict) else ""
+                raise RuntimeError(f"FFmpeg {endpoint} failed: HTTP "
+                                   f"{response.status_code} {error}")
             if not output_path.is_file() or output_path.stat().st_size == 0:
-                raise RuntimeError("FFmpeg /video/bbb-container produced no output")
-            return output_path
+                raise RuntimeError(f"FFmpeg {endpoint} produced no output")
+            return output_path if parse is None else (output_path, parse(result))
         except requests.RequestException as e:
             self._cleanup(output_filename)
-            raise RuntimeError(f"FFmpeg worker /video/bbb-container unreachable: {e}") from e
+            raise RuntimeError(f"FFmpeg worker {endpoint} unreachable: {e}") from e
         except Exception:
             self._cleanup(output_filename)
             raise
+
+    def _post_probe(self, endpoint: str, payload: Dict[str, Any],
+                    fields: Dict[str, type]) -> Dict[str, Any]:
+        """Call a probe-only worker operation and return the typed fields of its answer.
+
+        fields maps each expected key of the worker's JSON to its type.
+        Nothing is written to the shared data dir. P2 Ex 8: was repeated in
+        get_video_tracks, get_video_gop and get_video_audio_tracks.
+
+        Raises:
+            RuntimeError: worker not configured, unreachable or failing, or
+                an answer without the expected fields.
+        """
+        if not self.base_url:
+            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
+        try:
+            response = requests.post(f"{self.base_url}{endpoint}", json=payload,
+                                     timeout=self.PROBE_HTTP_TIMEOUT_S)
+            result = response.json()
+        except (requests.RequestException, ValueError) as e:
+            raise RuntimeError(f"FFmpeg worker {endpoint} unreachable: {e}") from e
+        if not isinstance(result, dict) or response.status_code != 200 \
+                or not result.get("success"):
+            raise RuntimeError(f"FFmpeg {endpoint} failed: HTTP {response.status_code}")
+        values = {key: result.get(key) for key in fields}
+        if not all(isinstance(values[key], kind) for key, kind in fields.items()):
+            raise RuntimeError(f"FFmpeg {endpoint} returned invalid data")
+        return values
 
     def _save_temp_image(self, img_array: np.ndarray, prefix: str = "input") -> str:
         """Save image array to shared data directory, return filename."""
@@ -492,23 +492,8 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
-        if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        try:
-            response = requests.post(f"{self.base_url}/video/tracks",
-                                     json={"input_video": video},
-                                     timeout=self.PROBE_HTTP_TIMEOUT_S)
-            result = response.json()
-        except (requests.RequestException, ValueError) as e:
-            raise RuntimeError(f"FFmpeg worker /video/tracks unreachable: {e}") from e
-        if not isinstance(result, dict) or response.status_code != 200 \
-                or not result.get("success"):
-            raise RuntimeError(f"FFmpeg /video/tracks failed: HTTP {response.status_code}")
-        track_count = result.get("track_count")
-        tracks = result.get("tracks")
-        if not isinstance(track_count, int) or not isinstance(tracks, list):
-            raise RuntimeError("FFmpeg /video/tracks returned invalid data")
-        return {"track_count": track_count, "tracks": tracks}
+        return self._post_probe("/video/tracks", {"input_video": video},
+                                {"track_count": int, "tracks": list})
 
     def motion_vectors_video(self, video: str, start: int = 0, duration: int = 5) -> Path:
         """Generate a video visualizing macroblocks and motion vectors (S2 Ex 7).
@@ -520,33 +505,8 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
-        if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        output_filename = f"video_mv_{uuid.uuid4().hex}.mp4"
-        output_path = self.shared_data_dir / output_filename
-        try:
-            response = requests.post(
-                f"{self.base_url}/video/motion-vectors",
-                json={"input_video": video, "output_file": output_filename,
-                      "start": start, "duration": duration},
-                timeout=self.VIDEO_HTTP_TIMEOUT_S,
-            )
-            try:
-                result = response.json()
-            except ValueError:
-                result = {}
-            if response.status_code != 200 or not result.get("success"):
-                raise RuntimeError(f"FFmpeg /video/motion-vectors failed: HTTP "
-                                   f"{response.status_code} {result.get('error')}")
-            if not output_path.is_file() or output_path.stat().st_size == 0:
-                raise RuntimeError("FFmpeg /video/motion-vectors produced no output")
-            return output_path
-        except requests.RequestException as e:
-            self._cleanup(output_filename)
-            raise RuntimeError(f"FFmpeg worker /video/motion-vectors unreachable: {e}") from e
-        except Exception:
-            self._cleanup(output_filename)
-            raise
+        return self._post_for_output("/video/motion-vectors", "video_mv", video,
+                                     {"start": start, "duration": duration})
 
     def yuv_histogram_video(self, video: str, start: int = 0, duration: int = 5) -> Path:
         """Generate a video visualizing YUV histogram (S2 Ex 8).
@@ -558,33 +518,8 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
-        if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        output_filename = f"video_yuv_hist_{uuid.uuid4().hex}.mp4"
-        output_path = self.shared_data_dir / output_filename
-        try:
-            response = requests.post(
-                f"{self.base_url}/video/yuv-histogram",
-                json={"input_video": video, "output_file": output_filename,
-                      "start": start, "duration": duration},
-                timeout=self.VIDEO_HTTP_TIMEOUT_S,
-            )
-            try:
-                result = response.json()
-            except ValueError:
-                result = {}
-            if response.status_code != 200 or not result.get("success"):
-                raise RuntimeError(f"FFmpeg /video/yuv-histogram failed: HTTP "
-                                   f"{response.status_code} {result.get('error')}")
-            if not output_path.is_file() or output_path.stat().st_size == 0:
-                raise RuntimeError("FFmpeg /video/yuv-histogram produced no output")
-            return output_path
-        except requests.RequestException as e:
-            self._cleanup(output_filename)
-            raise RuntimeError(f"FFmpeg worker /video/yuv-histogram unreachable: {e}") from e
-        except Exception:
-            self._cleanup(output_filename)
-            raise
+        return self._post_for_output("/video/yuv-histogram", "video_yuv_hist", video,
+                                     {"start": start, "duration": duration})
 
     def get_video_gop(self, video: str, start: int = 0, duration: int = 3) -> Dict[str, Any]:
         """Inspect GOP structure of a source video through the worker's /video/gop (S2 Ex 9).
@@ -595,31 +530,9 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
-        if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        try:
-            response = requests.post(f"{self.base_url}/video/gop",
-                                     json={"input_video": video, "start": start, "duration": duration},
-                                     timeout=self.PROBE_HTTP_TIMEOUT_S)
-            result = response.json()
-        except (requests.RequestException, ValueError) as e:
-            raise RuntimeError(f"FFmpeg worker /video/gop unreachable: {e}") from e
-        if not isinstance(result, dict) or response.status_code != 200 \
-                or not result.get("success"):
-            raise RuntimeError(f"FFmpeg /video/gop failed: HTTP {response.status_code}")
-        total_frames = result.get("total_frames")
-        counts = result.get("counts")
-        gop_pattern_sample = result.get("gop_pattern_sample")
-        frames = result.get("frames")
-        if not isinstance(total_frames, int) or not isinstance(counts, dict) \
-                or not isinstance(gop_pattern_sample, str) or not isinstance(frames, list):
-            raise RuntimeError("FFmpeg /video/gop returned invalid data")
-        return {
-            "total_frames": total_frames,
-            "counts": counts,
-            "gop_pattern_sample": gop_pattern_sample,
-            "frames": frames,
-        }
+        return self._post_probe(
+            "/video/gop", {"input_video": video, "start": start, "duration": duration},
+            {"total_frames": int, "counts": dict, "gop_pattern_sample": str, "frames": list})
 
     def gop_encode_video(self, video: str, g: int, bf: int,
                          start: int = 0, duration: int = 3) -> Tuple[Path, Dict[str, Any]]:
@@ -633,43 +546,12 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
-        if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        output_filename = f"video_gop_{uuid.uuid4().hex}.mp4"
-        output_path = self.shared_data_dir / output_filename
-        try:
-            response = requests.post(
-                f"{self.base_url}/video/gop-encode",
-                json={"input_video": video, "output_file": output_filename,
-                      "start": start, "duration": duration, "g": g, "bf": bf},
-                timeout=self.VIDEO_HTTP_TIMEOUT_S,
-            )
-            try:
-                result = response.json()
-            except ValueError:
-                result = {}
-            if not isinstance(result, dict) or response.status_code != 200 \
-                    or not result.get("success"):
-                raise RuntimeError(f"FFmpeg /video/gop-encode failed: HTTP "
-                                   f"{response.status_code} {result.get('error') if isinstance(result, dict) else ''}")
-            if not output_path.is_file() or output_path.stat().st_size == 0:
-                raise RuntimeError("FFmpeg /video/gop-encode produced no output")
-            return output_path, {
-                "total_frames": result.get("total_frames"),
-                "counts": result.get("counts"),
-                "gop_pattern_sample": result.get("gop_pattern_sample"),
-                "avg_size_I": result.get("avg_size_I"),
-                "avg_size_P": result.get("avg_size_P"),
-                "avg_size_B": result.get("avg_size_B"),
-                "total_size_bytes": result.get("total_size_bytes"),
-                "frames": result.get("frames"),
-            }
-        except requests.RequestException as e:
-            self._cleanup(output_filename)
-            raise RuntimeError(f"FFmpeg worker /video/gop-encode unreachable: {e}") from e
-        except Exception:
-            self._cleanup(output_filename)
-            raise
+        keys = ("total_frames", "counts", "gop_pattern_sample", "avg_size_I",
+                "avg_size_P", "avg_size_B", "total_size_bytes", "frames")
+        return self._post_for_output(
+            "/video/gop-encode", "video_gop", video,
+            {"start": start, "duration": duration, "g": g, "bf": bf},
+            parse=lambda result: {key: result.get(key) for key in keys})
 
     def get_video_audio_tracks(self, video: str) -> Dict[str, Any]:
         """Get audio track information for a source video through the worker's /video/audio-tracks (S2 Ex 10).
@@ -680,23 +562,8 @@ class FFmpegClient:
         Raises:
             RuntimeError: worker not configured, unreachable or failing.
         """
-        if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
-        try:
-            response = requests.post(f"{self.base_url}/video/audio-tracks",
-                                     json={"input_video": video},
-                                     timeout=self.PROBE_HTTP_TIMEOUT_S)
-            result = response.json()
-        except (requests.RequestException, ValueError) as e:
-            raise RuntimeError(f"FFmpeg worker /video/audio-tracks unreachable: {e}") from e
-        if not isinstance(result, dict) or response.status_code != 200 \
-                or not result.get("success"):
-            raise RuntimeError(f"FFmpeg /video/audio-tracks failed: HTTP {response.status_code}")
-        audio_track_count = result.get("audio_track_count")
-        audio_tracks = result.get("audio_tracks")
-        if not isinstance(audio_track_count, int) or not isinstance(audio_tracks, list):
-            raise RuntimeError("FFmpeg /video/audio-tracks returned invalid data")
-        return {"audio_track_count": audio_track_count, "audio_tracks": audio_tracks}
+        return self._post_probe("/video/audio-tracks", {"input_video": video},
+                                {"audio_track_count": int, "audio_tracks": list})
 
     # Two passes of up to VIDEO_ENCODE_PASS_TIMEOUT_S (300 s, P2 Ex 3b) each
     # in the worker, so a 2-pass encode (bitrate set) waits for both + margin
