@@ -88,6 +88,19 @@ VIDEO_MAX_OUTPUT_BYTES = 200 * 1024 * 1024
 # 30 s of 4K output with x264 veryfast on 2 CPUs stays well below this; the
 # API client waits longer than this (VIDEO_HTTP_TIMEOUT_S in the client)
 VIDEO_FFMPEG_TIMEOUT_S = 90
+# x264 settings shared by the S2 segment operations (resize, motion vectors,
+# YUV histogram, GOP encode). P2 Ex 8: one constant, same arguments as before.
+X264_VERYFAST_CRF23 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+
+
+def _mp4_output(output_path):
+    """Output options + path of an S2 segment operation's MP4.
+
+    Faststart, no timecode (tmcd) data track copied over from .mov sources,
+    size capped at VIDEO_MAX_OUTPUT_BYTES. P2 Ex 8: was repeated in 5 handlers.
+    """
+    return ["-movflags", "+faststart", "-write_tmcd", "0",
+            "-fs", str(VIDEO_MAX_OUTPUT_BYTES), output_path]
 
 # POST /video/motion-vectors (S2 Ex 7): fixed filter graph, see
 # _handle_video_motion_vectors. Motion vectors + macroblock grid drawn on the
@@ -775,6 +788,53 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             return None
         return input_path, output_path
 
+    def _segment(self, data, default_duration, min_duration, max_duration):
+        """(start, duration) in seconds from data, or send 400 and return None.
+
+        start defaults to 0 (max VIDEO_START_MAX_S), duration to default_duration.
+        P2 Ex 8: this check was copied into every S2 segment operation.
+        """
+        start = self._int_param({"start": data.get("start", 0)}, "start",
+                                0, VIDEO_START_MAX_S)
+        if start is None:
+            return None
+        duration = self._int_param({"duration": data.get("duration", default_duration)},
+                                   "duration", min_duration, max_duration)
+        if duration is None:
+            return None
+        return start, duration
+
+    def _video_io(self, data):
+        """(source path in VIDEOS_DIR/UPLOADS_DIR, .mp4 output path in DATA_DIR).
+
+        Sends 400/404 and returns None on error. P2 Ex 8: was copied into
+        5 handlers (same messages, same order of checks).
+        """
+        output_name = data.get("output_file")
+        if not isinstance(output_name, str) or not output_name.lower().endswith(".mp4"):
+            self._send_error(400, "output_file must end with .mp4")
+            return None
+        input_path = safe_video_path(data.get("input_video"))
+        output_path = safe_path(output_name)
+        if input_path is None or output_path is None:
+            self._send_error(400, "File names must be plain names inside the video/shared directory")
+            return None
+        if not os.path.isfile(input_path):
+            self._send_error(404, "Input video not found")
+            return None
+        return input_path, output_path
+
+    def _source_video(self, data):
+        """Path of data["input_video"] for the probe-only operations, or send 400/404 and None."""
+        input_path = safe_video_path(data.get("input_video"))
+        if input_path is None:
+            self._send_error(400, "input_video must be a plain video file name")
+            return None
+        if not os.path.isfile(input_path):
+            self._send_error(404, "Input video not found")
+            return None
+        return input_path
+
     def _handle_encode_jpeg(self, data):
         """Encode one image as JPEG with -q:v q (2 = best ... 31 = worst)."""
         q = self._int_param(data, "q", JPEG_Q_MIN, JPEG_Q_MAX)
@@ -844,28 +904,14 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         if size is None:
             return
         width, height = size
-        start = self._int_param({"start": data.get("start", 0)}, "start",
-                                0, VIDEO_START_MAX_S)
-        if start is None:
+        segment = self._segment(data, 10, VIDEO_DURATION_MIN_S, VIDEO_DURATION_MAX_S)
+        if segment is None:
             return
-        duration = self._int_param({"duration": data.get("duration", 10)}, "duration",
-                                   VIDEO_DURATION_MIN_S, VIDEO_DURATION_MAX_S)
-        if duration is None:
+        start, duration = segment
+        paths = self._video_io(data)
+        if paths is None:
             return
-
-        input_name = data.get("input_video")
-        output_name = data.get("output_file")
-        if not isinstance(output_name, str) or not output_name.lower().endswith(".mp4"):
-            self._send_error(400, "output_file must end with .mp4")
-            return
-        input_path = safe_video_path(input_name)
-        output_path = safe_path(output_name)
-        if input_path is None or output_path is None:
-            self._send_error(400, "File names must be plain names inside the video/shared directory")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
-            return
+        input_path, output_path = paths
 
         # -ss/-t before -i: fast input seeking, only the segment is decoded.
         # Only the first video and (if any) first audio stream are kept.
@@ -876,12 +922,9 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             "-ss", str(start), "-t", str(duration), "-i", input_path,
             "-map", "0:v:0", "-map", "0:a:0?",
             "-vf", f"scale={width:d}:{height:d},setsar=1",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-pix_fmt", "yuv420p",
+            *X264_VERYFAST_CRF23, "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k",
-            # no timecode (tmcd) data track copied over from .mov sources
-            "-movflags", "+faststart", "-write_tmcd", "0",
-            "-fs", str(VIDEO_MAX_OUTPUT_BYTES), output_path,
+            *_mp4_output(output_path),
         ]
         self._send_result(self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S))
 
@@ -900,26 +943,14 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         if pix_fmt is None:
             self._send_error(400, "subsampling must be 4:4:4, 4:2:2 or 4:2:0")
             return
-        start = self._int_param({"start": data.get("start", 0)}, "start",
-                                0, VIDEO_START_MAX_S)
-        if start is None:
+        segment = self._segment(data, 10, VIDEO_DURATION_MIN_S, VIDEO_DURATION_MAX_S)
+        if segment is None:
             return
-        duration = self._int_param({"duration": data.get("duration", 10)}, "duration",
-                                   VIDEO_DURATION_MIN_S, VIDEO_DURATION_MAX_S)
-        if duration is None:
+        start, duration = segment
+        paths = self._video_io(data)
+        if paths is None:
             return
-        output_name = data.get("output_file")
-        if not isinstance(output_name, str) or not output_name.lower().endswith(".mp4"):
-            self._send_error(400, "output_file must end with .mp4")
-            return
-        input_path = safe_video_path(data.get("input_video"))
-        output_path = safe_path(output_name)
-        if input_path is None or output_path is None:
-            self._send_error(400, "File names must be plain names inside the video/shared directory")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
-            return
+        input_path, output_path = paths
 
         # Same x264 settings for every mode (fixed CRF + veryfast). 4:4:4 and
         # 4:2:2 need the High 4:4:4 Predictive / High 4:2:2 profiles; x264
@@ -931,9 +962,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             "-map", "0:v:0", "-an",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", str(VIDEO_CHROMA_CRF),
             "-pix_fmt", pix_fmt,
-            # no timecode (tmcd) data track copied over from .mov sources
-            "-movflags", "+faststart", "-write_tmcd", "0",
-            "-fs", str(VIDEO_MAX_OUTPUT_BYTES), output_path,
+            *_mp4_output(output_path),
         ]
         result = self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
         if not result.get("success"):
@@ -956,12 +985,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         needs (services/video_info.py), so later exercises (e.g. counting
         tracks) can reuse this operation.
         """
-        input_path = safe_video_path(data.get("input_video"))
+        input_path = self._source_video(data)
         if input_path is None:
-            self._send_error(400, "input_video must be a plain video file name")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
             return
         cmd = ["ffprobe", "-v", "error", "-protocol_whitelist", "file",
                "-print_format", "json", "-show_format", "-show_streams", input_path]
@@ -990,12 +1015,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         as /video/probe). Runs ffprobe -show_streams and returns a clean
         JSON with track_count and a list of tracks with index, type, codec.
         """
-        input_path = safe_video_path(data.get("input_video"))
+        input_path = self._source_video(data)
         if input_path is None:
-            self._send_error(400, "input_video must be a plain video file name")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
             return
         cmd = ["ffprobe", "-v", "error", "-protocol_whitelist", "file",
                "-print_format", "json", "-show_streams", input_path]
@@ -1031,26 +1052,14 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         in DATA_DIR, "start": int seconds (default 0), "duration": int seconds (default 5, max 10)}.
         Uses the codecview filter to show macroblocks and motion vectors.
         """
-        start = self._int_param({"start": data.get("start", 0)}, "start",
-                                0, VIDEO_START_MAX_S)
-        if start is None:
+        segment = self._segment(data, 5, 1, 10)  # max 10 s for fast processing
+        if segment is None:
             return
-        duration = self._int_param({"duration": data.get("duration", 5)}, "duration",
-                                   1, 10)  # max 10 seconds for fast processing
-        if duration is None:
+        start, duration = segment
+        paths = self._video_io(data)
+        if paths is None:
             return
-        output_name = data.get("output_file")
-        if not isinstance(output_name, str) or not output_name.lower().endswith(".mp4"):
-            self._send_error(400, "output_file must end with .mp4")
-            return
-        input_path = safe_video_path(data.get("input_video"))
-        output_path = safe_path(output_name)
-        if input_path is None or output_path is None:
-            self._send_error(400, "File names must be plain names inside the video/shared directory")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
-            return
+        input_path, output_path = paths
 
         # codecview only draws what the decoder exports, so two input options
         # are needed (without them the filter silently draws nothing):
@@ -1072,10 +1081,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             "-export_side_data", "venc_params", "-flags2", "+export_mvs",
             "-ss", str(start), "-t", str(duration), "-i", input_path,
             "-vf", MOTION_VECTORS_FILTER,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart", "-write_tmcd", "0",
-            "-fs", str(VIDEO_MAX_OUTPUT_BYTES), output_path,
+            *X264_VERYFAST_CRF23, "-pix_fmt", "yuv420p",
+            *_mp4_output(output_path),
         ]
         self._send_result(self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S))
 
@@ -1086,26 +1093,14 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         in DATA_DIR, "start": int seconds (default 0), "duration": int seconds (default 5, max 10)}.
         Uses the histogram filter to display Y, U, V component histograms.
         """
-        start = self._int_param({"start": data.get("start", 0)}, "start",
-                                0, VIDEO_START_MAX_S)
-        if start is None:
+        segment = self._segment(data, 5, 1, 10)  # max 10 s for fast processing
+        if segment is None:
             return
-        duration = self._int_param({"duration": data.get("duration", 5)}, "duration",
-                                   1, 10)  # max 10 seconds for fast processing
-        if duration is None:
+        start, duration = segment
+        paths = self._video_io(data)
+        if paths is None:
             return
-        output_name = data.get("output_file")
-        if not isinstance(output_name, str) or not output_name.lower().endswith(".mp4"):
-            self._send_error(400, "output_file must end with .mp4")
-            return
-        input_path = safe_video_path(data.get("input_video"))
-        output_path = safe_path(output_name)
-        if input_path is None or output_path is None:
-            self._send_error(400, "File names must be plain names inside the video/shared directory")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
-            return
+        input_path, output_path = paths
 
         # Use histogram filter to visualize YUV components
         # display_mode=2 (stack), levels_mode=0 (linear), components=7 (Y+U+V)
@@ -1115,10 +1110,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
             "-ss", str(start), "-t", str(duration), "-i", input_path,
             "-vf", "scale=iw*2:ih*2,format=yuv420p,histogram=display_mode=2:levels_mode=0:components=7",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart", "-write_tmcd", "0",
-            "-fs", str(VIDEO_MAX_OUTPUT_BYTES), output_path,
+            *X264_VERYFAST_CRF23, "-pix_fmt", "yuv420p",
+            *_mp4_output(output_path),
         ]
         self._send_result(self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S))
 
@@ -1130,20 +1123,12 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         Runs ffprobe -show_frames on the video segment and returns frame types,
         counts, and pattern.
         """
-        start = self._int_param({"start": data.get("start", 0)}, "start",
-                                0, VIDEO_START_MAX_S)
-        if start is None:
+        segment = self._segment(data, 3, 1, 10)  # max 10 s for fast processing
+        if segment is None:
             return
-        duration = self._int_param({"duration": data.get("duration", 3)}, "duration",
-                                   1, 10)  # max 10 seconds for fast processing
-        if duration is None:
-            return
-        input_path = safe_video_path(data.get("input_video"))
+        start, duration = segment
+        input_path = self._source_video(data)
         if input_path is None:
-            self._send_error(400, "input_video must be a plain video file name")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
             return
 
         # ffprobe with -show_frames to get pict_type and pkt_size for each frame
@@ -1203,42 +1188,28 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         Runs ffmpeg with libx264 using specified -g and -bf, then probes the result
         with ffprobe to return frame type analysis.
         """
-        start = self._int_param({"start": data.get("start", 0)}, "start",
-                                0, VIDEO_START_MAX_S)
-        if start is None:
+        segment = self._segment(data, 3, 1, 10)  # max 10 s for fast processing
+        if segment is None:
             return
-        duration = self._int_param({"duration": data.get("duration", 3)}, "duration",
-                                   1, 10)  # max 10 seconds for fast processing
-        if duration is None:
-            return
+        start, duration = segment
         g = self._int_param(data, "g", 1, 300)
         if g is None:
             return
         bf = self._int_param(data, "bf", 0, 16)
         if bf is None:
             return
-        output_name = data.get("output_file")
-        if not isinstance(output_name, str) or not output_name.lower().endswith(".mp4"):
-            self._send_error(400, "output_file must end with .mp4")
+        paths = self._video_io(data)
+        if paths is None:
             return
-        input_path = safe_video_path(data.get("input_video"))
-        output_path = safe_path(output_name)
-        if input_path is None or output_path is None:
-            self._send_error(400, "File names must be plain names inside the video/shared directory")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
-            return
+        input_path, output_path = paths
 
         # Encode with specified GOP parameters
         cmd = [
             "ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS,
             "-ss", str(start), "-t", str(duration), "-i", input_path,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-g", str(g), "-bf", str(bf),
+            *X264_VERYFAST_CRF23, "-g", str(g), "-bf", str(bf),
             "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart", "-write_tmcd", "0",
-            "-fs", str(VIDEO_MAX_OUTPUT_BYTES), output_path,
+            *_mp4_output(output_path),
         ]
         result = self._run_ffmpeg(cmd, timeout=VIDEO_FFMPEG_TIMEOUT_S)
         if not result.get("success"):
@@ -1314,12 +1285,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         filtered to audio streams and returns a clean JSON with audio_track_count
         and list of audio tracks with index, codec, sample_rate, channels, layout, bitrate.
         """
-        input_path = safe_video_path(data.get("input_video"))
+        input_path = self._source_video(data)
         if input_path is None:
-            self._send_error(400, "input_video must be a plain video file name")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
             return
 
         # ffprobe with -select_streams a to get only audio streams
@@ -1391,18 +1358,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
                                 0, VIDEO_START_MAX_S)
         if start is None:
             return
-        output_name = data.get("output_file")
-        if not isinstance(output_name, str) or not output_name.lower().endswith(".mp4"):
-            self._send_error(400, "output_file must end with .mp4")
+        paths = self._video_io(data)
+        if paths is None:
             return
-        input_path = safe_video_path(data.get("input_video"))
-        output_path = safe_path(output_name)
-        if input_path is None or output_path is None:
-            self._send_error(400, "File names must be plain names inside the video/shared directory")
-            return
-        if not os.path.isfile(input_path):
-            self._send_error(404, "Input video not found")
-            return
+        input_path, output_path = paths
 
         source = self._probe_duration_and_audio(input_path)
         if source is None:
