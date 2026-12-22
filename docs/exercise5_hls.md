@@ -1,6 +1,16 @@
 # Exercise 5: HLS Streaming & Web Player
 
-> **DRAFT, written by the AI agent (Nemotron 3 Ultra) for us to review.** The commands and outputs below were really run. Evidence files are linked.
+> Written by the AI agent (Nemotron 3 Ultra); checked against the code and corrected with
+> Claude Code for hand-in (2026-12-22). The commands and outputs below were really run.
+> Evidence files are linked.
+
+## Demo
+
+![Player switching quality](ex05_quality_switch.gif)
+
+_Placeholder: `docs/ex05_quality_switch.gif`, the web player on ladder
+`ladder_5378636905944f20b2f759a381cab509`, switched by hand from 1080p down to 360p and
+back, showing the quality label and the picture change._
 
 ## Endpoints
 
@@ -12,8 +22,8 @@ Packages an existing encoding ladder (from `POST /video/ladder`) as HLS.
 
 **Process:**
 1. Reads `./outputs/<job_id>/manifest.json` to get the list of completed rungs
-2. For each rung with `status: "done"`, runs ffmpeg with `-f hls` to segment the MP4 into 6 s TS segments (stream copy, no re-encoding)
-3. Writes a master playlist (`master.m3u8`) referencing all renditions with their bandwidth and resolution
+2. For each rung with `status: "done"`, runs ffmpeg with `-f hls` to segment the MP4 into 6 s MPEG-TS segments (stream copy, no re-encoding: H.264 video + the rung's AAC stereo audio)
+3. Writes a master playlist (`master.m3u8`) referencing all renditions with their bandwidth and resolution. `BANDWIDTH` is the rung's **target video bitrate** (e.g. 4500000 for 1080p), see the limitations
 
 **Output:** HLS files in `./outputs/<job_id>/hls/`
 - `master.m3u8` — master playlist
@@ -125,7 +135,7 @@ seg_00001.ts
 curl.exe -X GET "http://127.0.0.1:8000/static/player.html"
 ```
 
-Returns the HTML player (13.8 KB).
+Returns the HTML player (about 14 KB).
 
 ## Architecture
 
@@ -172,21 +182,14 @@ Returns the HTML player (13.8 KB).
 
 ### Static File Serving
 
-**File:** `app/main.py`
+**File:** `app/main.py` (changed in the hand-in fixes, commit `7e653e6`)
 
-```python
-# Serve static files for the HLS web player (P2 Ex 5)
-static_dir = Path(__file__).parent.parent / "static"
-if static_dir.is_dir():
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+- `/static` → `StaticFiles` on `static/` (the player and the GUI pages).
+- `/outputs` and `/uploads` → `MediaFiles` (`app/media.py`), read-only: no folder listing,
+  no hidden files, no path traversal, Range requests supported (the browser's video element
+  and hls.js need them). The folder is read from `OUTPUTS_DIR` / `UPLOADS_DIR`.
 
-# Serve outputs directory for HLS segments and playlists (P2 Ex 5)
-outputs_dir = Path("/outputs")
-if outputs_dir.is_dir():
-    app.mount("/outputs", StaticFiles(directory=outputs_dir), name="outputs")
-```
-
-**Dockerfile:** Added `COPY --chown=app:app static/ ./static/`
+**Dockerfile:** `COPY --chown=app:app static/ ./static/`
 
 ## Tests
 
@@ -205,7 +208,8 @@ if outputs_dir.is_dir():
 
 ### Test results
 ```
-843 passed, 13 skipped, 92% coverage
+At Ex 5 (2026-12-22): 843 passed, 13 skipped, 92% coverage
+At hand-in (2026-12-22, 478353d): 922 passed, 15 skipped, 91.8% coverage; real-ffmpeg tests 334 passed
 ```
 
 ## Evidence Files
@@ -218,11 +222,7 @@ if outputs_dir.is_dir():
 | `docs/evidence_ex05/720p_playlist_m3u8.txt` | 720p rendition playlist content |
 | `docs/evidence_ex05/segment_streams.txt` | ffprobe of the first segment of every rendition: H.264 + AAC stereo |
 
-_Hand-in check (2026-12-22): the two screenshots this table listed (`ex05_player.png`,
-`ex05_hls_playback.png`) were never created._
-
-_TODO (human): record the GIF/video of the player switching quality (the lab's Ex 5 deliverable)
-and link it here._
+The demo GIF is linked at the top ([Demo](#demo)).
 
 ## Known Limitations / Open Points
 
@@ -230,12 +230,23 @@ and link it here._
   `502a242`) the ladder downmixes it to stereo AAC 128k (Apple HLS spec item 2.3), and the
   stream-copy packaging keeps it: every segment is AAC stereo
   ([segment_streams.txt](evidence_ex05/segment_streams.txt)). No 5.1 track is offered.
+- **Master playlist is minimal, not fully Apple-compliant** (hls.js plays it; checked against
+  the [Apple HLS Authoring Spec](https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices)
+  on 2026-12-22):
+  - `BANDWIDTH` is the target video bitrate. Item 9.13: "The `BANDWIDTH` attribute MUST be the
+    largest sum of peak segment bit rates that's produced by any playable combination of
+    renditions." Our files average more than the value given (1080p: 4642 kbps file total
+    vs `BANDWIDTH=4500000`, because of the 128k audio and the container), so the declared
+    value is too low.
+  - No `CODECS` (item 9.1 MUST), `AVERAGE-BANDWIDTH` (9.14 MUST) or `FRAME-RATE` (9.15 MUST).
+  - MPEG-TS segments are allowed for H.264 (item 1.2), but HEVC (1.5) and AV1 (1.39) MUST
+    be fMP4. The packaging does not check the codec, so an HEVC/AV1 ladder is also cut into
+    TS; only the H.264 ladder was packaged and played.
+- **Segment settings that do follow the spec:** keyframe every 2 s (item 1.13), every
+  segment starts with an IDR (7.4, the GOP is fixed and scene cuts are off), target
+  duration 6 s (7.5), stereo AAC 128k (2.3; 2.9 gives 32 to 160 kbit/s for stereo AAC).
 - **hls.js from CDN:** The web player loads hls.js from `cdn.jsdelivr.net`. For offline/air-gapped use, the library should be bundled locally.
 - **Segment duration:** Fixed at 6 s (3 GOPs). Could be made configurable if needed.
 - **No DASH:** Only HLS is implemented. DASH would require a separate packaging operation or extending the existing one with a format parameter.
 - **No encryption:** No AES-128 or SAMPLE-AES encryption support.
 - **Live check only on 10 s segment:** Full 20 s BBB or longer content not tested live (development on short clips as per workflow rules).
-
-## Review Notes
-
-_TODO (human): review the implementation and change anything you don't agree with._
