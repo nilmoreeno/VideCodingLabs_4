@@ -11,7 +11,7 @@ import os
 import pytest
 
 # Values from the container environment, read before any test changes them
-REAL_ENV = {key: os.environ.get(key) for key in ("VIDEOS_DIR", "UPLOADS_DIR")}
+REAL_ENV = {key: os.environ.get(key) for key in ("VIDEOS_DIR", "UPLOADS_DIR", "OUTPUTS_DIR")}
 
 
 @pytest.fixture(autouse=True)
@@ -41,5 +41,5 @@ def _isolated_uploads_dir(tmp_path, monkeypatch):
 
 @pytest.fixture
 def real_env():
-    """VIDEOS_DIR / UPLOADS_DIR as the container set them (before any test)."""
+    """VIDEOS_DIR / UPLOADS_DIR / OUTPUTS_DIR as the container set them (before any test)."""
     return dict(REAL_ENV)

@@ -2754,6 +2754,22 @@ def test_video_upload_dir_writable_in_container(real_env):
         assert not os.access(videos, os.W_OK), "/videos should be mounted read-only"
 
 
+def test_outputs_dir_writable_in_container(real_env):
+    """The bind-mounted ./outputs (ladder renditions, HLS, job results) is writable.
+
+    Like the uploads check above: on a Linux host the folder must be usable by the
+    container user (UID 1000). ./outputs is not in git, so without the README /
+    CI step Docker creates it owned by root and every ladder job fails.
+    """
+    import tempfile
+    from pathlib import Path
+    if not real_env["OUTPUTS_DIR"] or not Path(real_env["OUTPUTS_DIR"]).is_dir():
+        pytest.skip("not running in the API container with the ./outputs mount")
+    with tempfile.NamedTemporaryFile(dir=Path(real_env["OUTPUTS_DIR"]).resolve(),
+                                     prefix=".writetest_"):
+        pass
+
+
 def test_compose_uploads_mount_writable_for_api():
     """docker-compose.yml: the api's UPLOADS_DIR is mounted read-write, the worker's :ro.
 

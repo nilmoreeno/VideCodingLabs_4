@@ -6,6 +6,15 @@ This repository continues our S2 API (see the S2 repo at https://github.com/Anni
 
 Requires Docker with Docker Compose v2.
 
+**Linux hosts, once before the first start:** both containers run as UID/GID 1000, and on
+Linux a bind mount keeps the host folder's owner. Give the two writable folders to that user
+(not needed on Docker Desktop for Windows/macOS; the CI workflow does the same):
+
+```bash
+mkdir -p uploads outputs
+sudo chown 1000:1000 uploads outputs
+```
+
 ```bash
 # Build and start the API and the FFmpeg worker
 docker compose up --build -d

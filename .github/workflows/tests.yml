@@ -15,6 +15,15 @@ jobs:
       - name: Check out the code
         uses: actions/checkout@v4
 
+      # Both containers run as UID/GID 1000 (Dockerfile, Dockerfile.ffmpeg). On a Linux
+      # host a bind mount keeps the host owner: the checkout (./uploads) belongs to the
+      # runner user and a missing ./outputs would be created by Docker as root, so the
+      # container user could not write there. Same step as in the README for Linux.
+      - name: Make ./uploads and ./outputs writable for the container user (UID 1000)
+        run: |
+          mkdir -p uploads outputs
+          sudo chown 1000:1000 uploads outputs
+
       - name: Build the api and ffmpeg images
         run: docker compose build
 

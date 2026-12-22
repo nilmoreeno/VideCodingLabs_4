@@ -482,3 +482,30 @@ note dropped). Every step passed its tests on the first full run after the agent
 
 **Wrong claims:** none known in this session. Effects were checked live (upload, playback, HLS stereo,
 VP8 audio) and the Ex 3 VP8 numbers were shown to be unaffected (same video MD5) instead of assumed.
+
+---
+
+## CI failure after the hand-in fixes: test passed locally, failed on GitHub Actions - Claude Code, 2026-12-22
+
+**Symptom (reported by the user from the Actions page):** `tests` workflow on main, 1 failed,
+921 passed: `tests/test_endpoints.py::test_video_upload_dir_writable_in_container`.
+The same suite passed locally (922 passed), so the agent's "all green" before pushing was only
+true for Docker Desktop on Windows. `gh` is not installed here, so the CI log itself was not read.
+
+**Cause (reproduced, not assumed):** both containers run as UID/GID 1000. On a Linux host a bind
+mount keeps the host folder's owner: the checkout's `./uploads` belongs to the runner user
+(not 1000), and `./outputs` is not in git, so Docker creates it as root. Docker Desktop on
+Windows ignores host ownership, which is why it passed locally. Reproduced with a Linux-side
+folder owned by UID 1001: `PermissionError` on `/uploads`; after `chown 1000:1000` it passes.
+`./outputs` had the same, untested problem (ladder and job outputs would fail on Linux).
+
+**Fix (agent):** host-side step, the same in CI and in the README for Linux users:
+`mkdir -p uploads outputs && sudo chown 1000:1000 uploads outputs`. Chosen over a root
+entrypoint that chowns and drops privileges (the containers would start as root and change
+the owner of the user's folders silently) and over a build-time UID (both images must share
+one UID for `/data`; more moving parts). The failing test is unchanged; a second test
+(`test_outputs_dir_writable_in_container`) now covers `./outputs`. Both were shown to fail on
+folders owned like a fresh Linux checkout and to pass after the step.
+
+**Lesson:** a check that depends on file ownership has to be run on Linux, not only on
+Docker Desktop, before it is called green.
