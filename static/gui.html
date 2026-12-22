@@ -1,0 +1,910 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video Encoding GUI - P2 Ex 6</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest/dist/hls.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+        .container {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        .section {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .section h2 {
+            margin-top: 0;
+            color: #333;
+            border-bottom: 2px solid #007bff;
+            padding-bottom: 10px;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            font-weight: 600;
+            margin-bottom: 5px;
+            color: #555;
+        }
+        input[type="file"] {
+            padding: 10px;
+            border: 2px dashed #ddd;
+            border-radius: 4px;
+            width: 100%;
+            cursor: pointer;
+        }
+        input[type="file"]:hover {
+            border-color: #007bff;
+        }
+        select, input[type="number"], input[type="text"] {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            min-width: 200px;
+        }
+        .form-row {
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+            align-items: flex-end;
+        }
+        .form-row .form-group {
+            flex: 1;
+            min-width: 200px;
+            margin-bottom: 0;
+        }
+        button {
+            padding: 10px 20px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            transition: background-color 0.2s;
+        }
+        button:hover:not(:disabled) {
+            background-color: #0056b3;
+        }
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        button.secondary {
+            background-color: #6c757d;
+        }
+        button.secondary:hover:not(:disabled) {
+            background-color: #545b62;
+        }
+        button.danger {
+            background-color: #dc3545;
+        }
+        button.danger:hover:not(:disabled) {
+            background-color: #c82333;
+        }
+        .job-list {
+            margin-top: 20px;
+        }
+        .job-item {
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 15px;
+            margin-bottom: 10px;
+            background: #fafafa;
+        }
+        .job-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+        .job-id {
+            font-family: monospace;
+            font-size: 13px;
+            color: #666;
+        }
+        .job-status {
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+        .status-pending { background: #fff3cd; color: #856404; }
+        .status-running { background: #cce5ff; color: #004085; }
+        .status-done { background: #d4edda; color: #155724; }
+        .status-failed { background: #f8d7da; color: #721c24; }
+        .progress-bar {
+            width: 100%;
+            height: 8px;
+            background: #e9ecef;
+            border-radius: 4px;
+            overflow: hidden;
+            margin: 10px 0;
+        }
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #007bff, #0056b3);
+            border-radius: 4px;
+            transition: width 0.3s ease;
+        }
+        .job-details {
+            font-size: 13px;
+            color: #555;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 15px;
+        }
+        .job-detail {
+            background: #e9ecef;
+            padding: 5px 10px;
+            border-radius: 4px;
+        }
+        .video-section {
+            display: none;
+        }
+        .video-section.visible {
+            display: block;
+        }
+        .video-wrapper {
+            position: relative;
+            width: 100%;
+            max-width: 960px;
+            margin: 0 auto;
+            background: #000;
+            border-radius: 4px;
+            overflow: hidden;
+            aspect-ratio: 16 / 9;
+        }
+        video {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+        .rendition-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .rendition-btn {
+            padding: 6px 12px;
+            background-color: #6c757d;
+            font-size: 12px;
+        }
+        .rendition-btn.active {
+            background-color: #28a745;
+        }
+        .rendition-btn:disabled {
+            background-color: #dee2e6;
+            color: #6c757d;
+        }
+        .quality-selector {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 10px 0;
+        }
+        .error-message {
+            color: #dc3545;
+            padding: 10px;
+            background: #f8d7da;
+            border-radius: 4px;
+            margin-top: 10px;
+        }
+        .success-message {
+            color: #155724;
+            padding: 10px;
+            background: #d4edda;
+            border-radius: 4px;
+            margin-top: 10px;
+        }
+        .info-panel {
+            background: #f8f9fa;
+            border-radius: 4px;
+            padding: 15px;
+            margin-top: 15px;
+            font-size: 13px;
+            font-family: monospace;
+            white-space: pre-wrap;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .tabs {
+            display: flex;
+            gap: 5px;
+            margin-bottom: 20px;
+            border-bottom: 2px solid #ddd;
+        }
+        .tab {
+            padding: 10px 20px;
+            background: none;
+            border: none;
+            border-bottom: 2px solid transparent;
+            margin-bottom: -2px;
+            color: #666;
+            font-weight: 500;
+        }
+        .tab.active {
+            color: #007bff;
+            border-bottom-color: #007bff;
+        }
+        .tab:hover:not(.active):not(:disabled) {
+            color: #0056b3;
+        }
+        .tab-panel {
+            display: none;
+        }
+        .tab-panel.active {
+            display: block;
+        }
+        @media (max-width: 768px) {
+            .form-row {
+                flex-direction: column;
+                align-items: stretch;
+            }
+            .form-row .form-group {
+                min-width: 100%;
+            }
+            .job-header {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 10px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <h1>Video Encoding GUI</h1>
+    <p style="text-align: center; color: #666;">P2 Exercise 6 - Upload, Encode, Track Progress &amp; Play</p>
+
+    <div class="container">
+        <!-- Tabs -->
+        <div class="tabs">
+            <button class="tab active" onclick="showTab('upload')">Upload &amp; Encode</button>
+            <button class="tab" onclick="showTab('jobs')">Jobs</button>
+            <button class="tab" onclick="showTab('player')">Player</button>
+        </div>
+
+        <!-- Upload & Encode Tab -->
+        <div id="tab-upload" class="tab-panel active">
+            <div class="section">
+                <h2>Upload Video</h2>
+                <div class="form-group">
+                    <label for="videoFile">Select Video File</label>
+                    <input type="file" id="videoFile" accept="video/*" />
+                    <small style="color: #666;">Supported: MP4, MOV, MKV, AVI, WebM, M4V</small>
+                </div>
+                <button id="uploadBtn" onclick="uploadVideo()" disabled>Upload Video</button>
+                <div id="uploadStatus"></div>
+            </div>
+
+            <div class="section">
+                <h2>Encode Options</h2>
+                <div class="form-group">
+                    <label for="sourceVideo">Source Video</label>
+                    <select id="sourceVideo">
+                        <option value="">-- Select a video --</option>
+                    </select>
+                    <button class="secondary" onclick="refreshVideoList()">Refresh List</button>
+                </div>
+
+                <div class="form-group">
+                    <label for="encodeMode">Encoding Mode</label>
+                    <select id="encodeMode" onchange="toggleEncodeOptions()">
+                        <option value="single">Single Codec Encode</option>
+                        <option value="ladder">Encoding Ladder (1080p/720p/480p/360p)</option>
+                    </select>
+                </div>
+
+                <div id="singleEncodeOptions">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="singleCodec">Target Codec</label>
+                            <select id="singleCodec">
+                                <option value="h264">H.264 (libx264)</option>
+                                <option value="vp8">VP8 (libvpx)</option>
+                                <option value="vp9">VP9 (libvpx-vp9)</option>
+                                <option value="hevc">HEVC (libx265)</option>
+                                <option value="av1_aom">AV1 (libaom-av1)</option>
+                                <option value="av1_svt">AV1 (libsvtav1)</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="singleBitrate">Bitrate (kbps, optional)</label>
+                            <input type="number" id="singleBitrate" min="50" max="50000" placeholder="Leave empty for CRF mode" />
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="singleStart">Start Time (s)</label>
+                            <input type="number" id="singleStart" value="0" min="0" max="86400" />
+                        </div>
+                        <div class="form-group">
+                            <label for="singleDuration">Duration (s)</label>
+                            <input type="number" id="singleDuration" value="10" min="1" max="30" />
+                        </div>
+                    </div>
+                </div>
+
+                <div id="ladderEncodeOptions" style="display: none;">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="ladderCodec">Codec for All Rungs</label>
+                            <select id="ladderCodec">
+                                <option value="h264">H.264 (libx264)</option>
+                                <option value="vp9">VP9 (libvpx-vp9)</option>
+                                <option value="hevc">HEVC (libx265)</option>
+                                <option value="av1_aom">AV1 (libaom-av1)</option>
+                                <option value="av1_svt">AV1 (libsvtav1)</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="ladderStart">Start Time (s)</label>
+                            <input type="number" id="ladderStart" value="0" min="0" max="86400" />
+                        </div>
+                        <div class="form-group">
+                            <label for="ladderDuration">Duration (s)</label>
+                            <input type="number" id="ladderDuration" value="10" min="1" max="30" />
+                        </div>
+                    </div>
+                    <small style="color: #666;">VP8 not supported for ladder (MP4 container required for HLS packaging). Rungs taller than source are skipped.</small>
+                </div>
+
+                <button id="startEncodeBtn" onclick="startEncode()" disabled>Start Encoding Job</button>
+                <div id="encodeStatus"></div>
+            </div>
+        </div>
+
+        <!-- Jobs Tab -->
+        <div id="tab-jobs" class="tab-panel">
+            <div class="section">
+                <h2>Encoding Jobs</h2>
+                <button class="secondary" onclick="refreshJobs()">Refresh Jobs</button>
+                <div id="jobsList" class="job-list">
+                    <p style="color: #666; text-align: center; padding: 20px;">Click "Refresh Jobs" to load job list</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Player Tab -->
+        <div id="tab-player" class="tab-panel">
+            <div class="section">
+                <h2>Video / HLS Player</h2>
+                <div class="form-group">
+                    <label for="playerJobId">Ladder Job ID (for HLS) or Video File</label>
+                    <input type="text" id="playerJobId" placeholder="e.g., ladder_a1b2c3d4... or video.mp4" />
+                </div>
+                <div class="form-row">
+                    <button onclick="loadPlayer()">Load in Player</button>
+                    <button class="secondary" onclick="openPlayerPage()">Open Full Player Page</button>
+                </div>
+                <div id="playerStatus"></div>
+
+                <div id="videoPlayerSection" class="video-section">
+                    <div class="quality-selector">
+                        <label for="playerQuality">Quality:</label>
+                        <select id="playerQuality" onchange="switchPlayerQuality()">
+                            <option value="auto">Auto</option>
+                        </select>
+                        <span id="playerCurrentQuality" style="font-size: 13px; color: #666;"></span>
+                    </div>
+                    <div class="rendition-list" id="playerRenditionList"></div>
+
+                    <div class="video-wrapper">
+                        <video id="playerVideo" controls crossorigin="anonymous"></video>
+                    </div>
+
+                    <div class="info-panel" id="playerInfoPanel">
+                        Select a job ID or video file to play
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let hls = null;
+        let playerRenditions = [];
+        let playerCurrentLevel = -1;
+        let jobsPollInterval = null;
+
+        // Tab switching
+        function showTab(tabName) {
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+            document.querySelector(`.tab[onclick="showTab('${tabName}')"]`).classList.add('active');
+            document.getElementById(`tab-${tabName}`).classList.add('active');
+
+            if (tabName === 'jobs') {
+                refreshJobs();
+                startJobsPolling();
+            } else {
+                stopJobsPolling();
+            }
+            if (tabName === 'player') {
+                stopJobsPolling();
+            }
+        }
+
+        function startJobsPolling() {
+            stopJobsPolling();
+            jobsPollInterval = setInterval(refreshJobs, 3000);
+        }
+
+        function stopJobsPolling() {
+            if (jobsPollInterval) {
+                clearInterval(jobsPollInterval);
+                jobsPollInterval = null;
+            }
+        }
+
+        // Video list
+        async function refreshVideoList() {
+            try {
+                const resp = await fetch('/video/list');
+                const data = await resp.json();
+                const select = document.getElementById('sourceVideo');
+                const currentValue = select.value;
+                select.innerHTML = '<option value="">-- Select a video --</option>';
+                data.videos.forEach(v => {
+                    const opt = document.createElement('option');
+                    opt.value = v.name;
+                    opt.textContent = `${v.name} (${formatBytes(v.size_bytes)})`;
+                    select.appendChild(opt);
+                });
+                if (data.videos.some(v => v.name === currentValue)) {
+                    select.value = currentValue;
+                }
+                updateEncodeButtonState();
+            } catch (err) {
+                showStatus('uploadStatus', `Failed to load video list: ${err.message}`, true);
+            }
+        }
+
+        function formatBytes(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+            return (bytes / 1024 / 1024 / 1024).toFixed(1) + ' GB';
+        }
+
+        // Upload video
+        const videoFileInput = document.getElementById('videoFile');
+        const uploadBtn = document.getElementById('uploadBtn');
+
+        videoFileInput.addEventListener('change', () => {
+            uploadBtn.disabled = !videoFileInput.files.length;
+        });
+
+        async function uploadVideo() {
+            const file = videoFileInput.files[0];
+            if (!file) return;
+
+            uploadBtn.disabled = true;
+            uploadBtn.textContent = 'Uploading...';
+            showStatus('uploadStatus', 'Uploading video...');
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            try {
+                const resp = await fetch('/video/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await resp.json();
+                if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+
+                showStatus('uploadStatus', `Uploaded: ${data.filename} (${formatBytes(data.size_bytes)})`);
+                videoFileInput.value = '';
+                uploadBtn.disabled = true;
+                uploadBtn.textContent = 'Upload Video';
+                await refreshVideoList();
+            } catch (err) {
+                showStatus('uploadStatus', `Upload failed: ${err.message}`, true);
+                uploadBtn.disabled = false;
+                uploadBtn.textContent = 'Upload Video';
+            }
+        }
+
+        // Encode options toggle
+        function toggleEncodeOptions() {
+            const mode = document.getElementById('encodeMode').value;
+            document.getElementById('singleEncodeOptions').style.display = mode === 'single' ? 'block' : 'none';
+            document.getElementById('ladderEncodeOptions').style.display = mode === 'ladder' ? 'block' : 'none';
+            updateEncodeButtonState();
+        }
+
+        function updateEncodeButtonState() {
+            const video = document.getElementById('sourceVideo').value;
+            const btn = document.getElementById('startEncodeBtn');
+            btn.disabled = !video;
+        }
+
+        document.getElementById('sourceVideo').addEventListener('change', updateEncodeButtonState);
+
+        // Start encoding job
+        async function startEncode() {
+            const video = document.getElementById('sourceVideo').value;
+            if (!video) return;
+
+            const mode = document.getElementById('encodeMode').value;
+            let payload = { video };
+
+            if (mode === 'single') {
+                payload.codec = document.getElementById('singleCodec').value;
+                payload.start = parseInt(document.getElementById('singleStart').value) || 0;
+                payload.duration = parseInt(document.getElementById('singleDuration').value) || 10;
+                const bitrate = document.getElementById('singleBitrate').value;
+                if (bitrate) payload.bitrate = parseInt(bitrate);
+            } else {
+                payload.codec = document.getElementById('ladderCodec').value;
+                payload.start = parseInt(document.getElementById('ladderStart').value) || 0;
+                payload.duration = parseInt(document.getElementById('ladderDuration').value) || 10;
+            }
+
+            const btn = document.getElementById('startEncodeBtn');
+            btn.disabled = true;
+            btn.textContent = 'Starting...';
+            showStatus('encodeStatus', 'Starting encoding job...');
+
+            try {
+                const endpoint = mode === 'single' ? '/video/job/encode' : '/video/job/ladder';
+                const resp = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await resp.json();
+                if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+
+                showStatus('encodeStatus', `Job started: ${data.job_id} (${data.status})`);
+                btn.disabled = false;
+                btn.textContent = 'Start Encoding Job';
+                refreshJobs();
+                showTab('jobs');
+            } catch (err) {
+                showStatus('encodeStatus', `Failed to start job: ${err.message}`, true);
+                btn.disabled = false;
+                btn.textContent = 'Start Encoding Job';
+            }
+        }
+
+        // Jobs list
+        async function refreshJobs() {
+            try {
+                const resp = await fetch('/video/jobs');
+                const data = await resp.json();
+                renderJobs(data.jobs);
+            } catch (err) {
+                document.getElementById('jobsList').innerHTML = `<p class="error-message">Failed to load jobs: ${err.message}</p>`;
+            }
+        }
+
+        function renderJobs(jobs) {
+            const container = document.getElementById('jobsList');
+            if (!jobs || jobs.length === 0) {
+                container.innerHTML = '<p style="color: #666; text-align: center; padding: 20px;">No jobs yet</p>';
+                return;
+            }
+
+            container.innerHTML = jobs.map(job => `
+                <div class="job-item">
+                    <div class="job-header">
+                        <span class="job-id">${job.job_id}</span>
+                        <span class="job-status status-${job.status}">${job.status}</span>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill" style="width: ${job.progress || 0}%"></div>
+                    </div>
+                    <div class="job-details">
+                        <span class="job-detail">Type: ${job.type}</span>
+                        <span class="job-detail">Video: ${job.video}</span>
+                        <span class="job-detail">Codec: ${job.codec || 'N/A'}</span>
+                        <span class="job-detail">Progress: ${job.progress || 0}%</span>
+                        ${job.rungs_done !== undefined ? `<span class="job-detail">Rungs: ${job.rungs_done}/${job.rungs_total}</span>` : ''}
+                        ${job.error ? `<span class="job-detail" style="color: #dc3545;">Error: ${job.error}</span>` : ''}
+                    </div>
+                    <div style="margin-top: 10px; display: flex; gap: 10px;">
+                        ${job.status === 'done' && job.ladder_job_id ?
+                            `<button class="secondary" onclick="playLadderJob('${job.ladder_job_id}')">Play HLS</button>` :
+                            ''}
+                        ${job.status === 'done' && job.output_file ?
+                            `<button class="secondary" onclick="playVideoFile('${job.output_file}')">Play Video</button>` :
+                            ''}
+                        <button class="secondary" onclick="showJobDetails('${job.job_id}')">Details</button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function showJobDetails(jobId) {
+            try {
+                const resp = await fetch(`/video/job/${jobId}`);
+                const data = await resp.json();
+                alert(JSON.stringify(data, null, 2));
+            } catch (err) {
+                alert(`Failed to load job details: ${err.message}`);
+            }
+        }
+
+        // Player
+        const playerVideo = document.getElementById('playerVideo');
+        const playerQualitySelect = document.getElementById('playerQuality');
+        const playerRenditionList = document.getElementById('playerRenditionList');
+        const playerCurrentQuality = document.getElementById('playerCurrentQuality');
+        const playerInfoPanel = document.getElementById('playerInfoPanel');
+        const playerStatus = document.getElementById('playerStatus');
+        const videoPlayerSection = document.getElementById('videoPlayerSection');
+
+        async function loadPlayer() {
+            const jobId = document.getElementById('playerJobId').value.trim();
+            if (!jobId) {
+                showStatus('playerStatus', 'Please enter a job ID or video file', true);
+                return;
+            }
+
+            // Clean up previous HLS instance
+            if (hls) {
+                hls.destroy();
+                hls = null;
+            }
+            playerRenditions = [];
+            playerCurrentLevel = -1;
+            playerQualitySelect.innerHTML = '<option value="auto">Auto</option>';
+            playerRenditionList.innerHTML = '';
+            videoPlayerSection.classList.remove('visible');
+
+            if (jobId.startsWith('ladder_')) {
+                // Load HLS from ladder job
+                await loadHLSFromJob(jobId);
+            } else {
+                // Try to play as direct video file
+                await playDirectVideo(jobId);
+            }
+        }
+
+        async function loadHLSFromJob(jobId) {
+            showStatus('playerStatus', 'Loading HLS package...');
+            try {
+                // First check if HLS is already packaged
+                const resp = await fetch(`/video/hls-package`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ job_id: jobId })
+                });
+                const data = await resp.json();
+                if (!resp.ok) {
+                    // HLS not packaged yet, try to package it
+                    if (resp.status === 404) {
+                        showStatus('playerStatus', 'HLS not packaged yet. Packaging now...');
+                        const pkgResp = await fetch(`/video/hls-package`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ job_id: jobId })
+                        });
+                        const pkgData = await pkgResp.json();
+                        if (!pkgResp.ok) throw new Error(pkgData.detail || `HTTP ${pkgResp.status}`);
+                        await initHLSPlayer(jobId, pkgData);
+                        return;
+                    }
+                    throw new Error(data.detail || `HTTP ${resp.status}`);
+                }
+                await initHLSPlayer(jobId, data);
+            } catch (err) {
+                showStatus('playerStatus', `Failed to load HLS: ${err.message}`, true);
+            }
+        }
+
+        async function initHLSPlayer(jobId, data) {
+            playerRenditions = data.renditions || [];
+            const masterUrl = `/outputs/${data.master_playlist}`;
+
+            playerInfoPanel.textContent = `Job ID: ${data.job_id}\nMaster Playlist: ${data.master_playlist}\nRenditions: ${playerRenditions.length}\n\n` +
+                playerRenditions.map(r =>
+                    `${r.name}: ${r.width}x${r.height} @ ${(r.bandwidth_bps / 1000).toFixed(0)} kbps`
+                ).join('\n');
+
+            // Populate quality selector
+            playerQualitySelect.innerHTML = '<option value="auto">Auto</option>';
+            playerRenditions.forEach((r, i) => {
+                const opt = document.createElement('option');
+                opt.value = i;
+                opt.textContent = `${r.name} (${r.width}x${r.height}, ${(r.bandwidth_bps / 1000).toFixed(0)} kbps)`;
+                playerQualitySelect.appendChild(opt);
+            });
+
+            // Populate rendition buttons
+            playerRenditions.forEach((r, i) => {
+                const btn = document.createElement('button');
+                btn.className = 'rendition-btn';
+                btn.textContent = `${r.name} (${(r.bandwidth_bps / 1000).toFixed(0)} kbps)`;
+                btn.onclick = () => switchToPlayerLevel(i);
+                btn.dataset.level = i;
+                playerRenditionList.appendChild(btn);
+            });
+
+            // Initialize HLS.js
+            if (Hls.isSupported()) {
+                hls = new Hls({
+                    enableWorker: true,
+                    lowLatencyMode: false,
+                    startLevel: -1,
+                    capLevelToPlayerSize: true,
+                });
+
+                hls.loadSource(masterUrl);
+                hls.attachMedia(playerVideo);
+
+                hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                    showStatus('playerStatus', `HLS loaded: ${hls.levels.length} quality levels available`);
+                    videoPlayerSection.classList.add('visible');
+                    updatePlayerQualityUI();
+                });
+
+                hls.on(Hls.Events.LEVEL_SWITCHED, (event, data) => {
+                    playerCurrentLevel = data.level;
+                    updatePlayerQualityUI();
+                });
+
+                hls.on(Hls.Events.ERROR, (event, data) => {
+                    if (data.fatal) {
+                        showStatus('playerStatus', `HLS Error: ${data.type} - ${data.details}`, true);
+                        if (data.type === 'networkError') {
+                            hls.startLoad();
+                        } else if (data.type === 'mediaError') {
+                            hls.recoverMediaError();
+                        } else {
+                            hls.destroy();
+                            hls = null;
+                        }
+                    }
+                });
+            } else if (playerVideo.canPlayType('application/vnd.apple.mpegurl')) {
+                // Safari native HLS support
+                playerVideo.src = masterUrl;
+                playerVideo.addEventListener('loadedmetadata', () => {
+                    showStatus('playerStatus', 'HLS loaded (native Safari playback)');
+                    videoPlayerSection.classList.add('visible');
+                });
+            } else {
+                showStatus('playerStatus', 'HLS is not supported in this browser', true);
+            }
+        }
+
+        async function playDirectVideo(filename) {
+            showStatus('playerStatus', 'Loading video...');
+            try {
+                // Check if file exists in outputs or videos
+                let videoUrl = `/outputs/${filename}`;
+                let resp = await fetch(videoUrl, { method: 'HEAD' });
+                if (!resp.ok) {
+                    videoUrl = `/videos/${filename}`;
+                    resp = await fetch(videoUrl, { method: 'HEAD' });
+                    if (!resp.ok) throw new Error('Video file not found');
+                }
+
+                playerVideo.src = videoUrl;
+                playerVideo.addEventListener('loadedmetadata', () => {
+                    showStatus('playerStatus', 'Video loaded');
+                    videoPlayerSection.classList.add('visible');
+                    playerInfoPanel.textContent = `Direct video: ${filename}\n${playerVideo.videoWidth}x${playerVideo.videoHeight}`;
+                }, { once: true });
+                playerVideo.addEventListener('error', () => {
+                    showStatus('playerStatus', 'Failed to load video', true);
+                }, { once: true });
+            } catch (err) {
+                showStatus('playerStatus', `Failed to load video: ${err.message}`, true);
+            }
+        }
+
+        async function playLadderJob(jobId) {
+            document.getElementById('playerJobId').value = jobId;
+            showTab('player');
+            await loadPlayer();
+        }
+
+        async function playVideoFile(filename) {
+            document.getElementById('playerJobId').value = filename;
+            showTab('player');
+            await loadPlayer();
+        }
+
+        function openPlayerPage() {
+            const jobId = document.getElementById('playerJobId').value.trim();
+            if (jobId) {
+                window.open(`/static/player.html?job_id=${encodeURIComponent(jobId)}`, '_blank');
+            } else {
+                window.open('/static/player.html', '_blank');
+            }
+        }
+
+        function switchPlayerQuality() {
+            if (!hls) return;
+            const level = playerQualitySelect.value;
+            if (level === 'auto') {
+                hls.currentLevel = -1;
+                playerCurrentLevel = -1;
+            } else {
+                hls.currentLevel = parseInt(level, 10);
+                playerCurrentLevel = parseInt(level, 10);
+            }
+            updatePlayerQualityUI();
+        }
+
+        function switchToPlayerLevel(level) {
+            if (!hls) return;
+            playerQualitySelect.value = level;
+            hls.currentLevel = level;
+            playerCurrentLevel = level;
+            updatePlayerQualityUI();
+        }
+
+        function updatePlayerQualityUI() {
+            if (playerCurrentLevel === -1) {
+                playerCurrentQuality.textContent = '(Auto)';
+            } else if (playerRenditions[playerCurrentLevel]) {
+                const r = playerRenditions[playerCurrentLevel];
+                playerCurrentQuality.textContent = `→ ${r.name} (${(r.bandwidth_bps / 1000).toFixed(0)} kbps)`;
+            }
+
+            document.querySelectorAll('#playerRenditionList .rendition-btn').forEach((btn, i) => {
+                if (i === playerCurrentLevel) {
+                    btn.classList.add('active');
+                } else {
+                    btn.classList.remove('active');
+                }
+            });
+        }
+
+        // Utility
+        function showStatus(elementId, message, isError = false) {
+            const el = document.getElementById(elementId);
+            el.innerHTML = `<div class="${isError ? 'error-message' : 'success-message'}">${message}</div>`;
+        }
+
+        // Initial load
+        document.addEventListener('DOMContentLoaded', () => {
+            refreshVideoList();
+        });
+
+        // Allow Enter key in player job ID input
+        document.getElementById('playerJobId').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                loadPlayer();
+            }
+        });
+
+        // Cleanup on page unload
+        window.addEventListener('beforeunload', () => {
+            if (hls) {
+                hls.destroy();
+            }
+            stopJobsPolling();
+        });
+    </script>
+</body>
+</html>

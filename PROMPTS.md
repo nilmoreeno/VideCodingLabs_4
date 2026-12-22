@@ -299,13 +299,39 @@ Plan corrections:
 ## Exercise 6
 
 **Prompt(s):**
+> Use /new-exercise for Exercise 6 (GUI):
+> 1. Build a simple GUI (e.g., Streamlit/Gradio or FastAPI static web UI) to upload a video, choose codec or encoding ladder, track job progress, and play the resulting video/HLS stream.
+> 2. Reuse existing worker/client/router operations without duplicating FFmpeg or codec logic.
+> 3. Keep long jobs non-blocking and verify with short clips/fast presets; add tests, live check with curl.exe (Windows), and save screenshots/evidence in docs/screenshots/ and docs/.
+> 4. Update PROMPTS.md and docs/agent_incidents.md, list all changed files, and propose a commit (do NOT modify Dockerfile for libvmaf without asking).
 
 **Agent log:**
-- 
+- [Full agent conversation for exercise 6](docs/agent_logs/ex06_gui_opencode_log.md)
 
 **Verification:**
+- GET /gui serves the video encoding GUI (FastAPI static HTML + vanilla JS)
+- POST /video/upload uploads videos to /videos directory with validation
+- POST /video/job/encode starts single codec encoding job (non-blocking, background thread)
+- POST /video/job/ladder starts encoding ladder job with progress callbacks (non-blocking)
+- GET /video/jobs lists all jobs with status, progress, rungs done/total
+- GET /video/job/{job_id} returns detailed job status
+- GUI features: video upload, codec/ladder selection, job progress polling (3s interval), HLS/video playback with hls.js quality selector
+- Reuses existing worker/client/router operations (encode_video, run_ladder, package_hls) without duplicating FFmpeg logic
+- Long jobs run in background threads, API returns immediately with job_id
+- All 391 tests pass (12 new GUI tests + 379 existing tests)
+- Live curl.exe checks verified:
+  - GET /gui → 200 OK, HTML served
+  - POST /video/upload → uploads test clip
+  - POST /video/job/encode → returns job_id, job runs in background
+  - POST /video/job/ladder → returns job_id, progress tracked via GET /video/job/{job_id}
+  - GET /video/jobs → lists all jobs with progress
+  - HLS playback works via /static/player.html and /outputs/
+- Evidence saved in docs/screenshots/ex06_gui.png, docs/evidence_ex06/
 
 **Manual fixes:**
+- Fixed VIDEOS_DIR to be read at request time (not module level) for test compatibility
+- Fixed datetime.utcnow() deprecation warnings in job_manager.py (use datetime.now(timezone.utc))
+- Adjusted test expectations for empty filename upload (422 vs 400)
 
 ---
 

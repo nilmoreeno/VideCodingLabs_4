@@ -2591,3 +2591,183 @@ def test_ffmpeg_client_vmaf_unreachable_and_unconfigured(tmp_path, monkeypatch):
     monkeypatch.delenv("FFMPEG_SERVICE_URL", raising=False)
     with pytest.raises(RuntimeError):
         FFmpegClient(shared_data_dir=str(tmp_path)).vmaf(tmp_path / "e.mp4", "c.mp4", 0, 1)
+
+
+# ============================================================
+# P2 Ex 6: GUI - Video upload and job management
+# ============================================================
+
+import io
+
+def _fake_video_file():
+    """Create a fake video file for upload tests."""
+    return ("test.mp4", io.BytesIO(b"fake video content"), "video/mp4")
+
+
+def test_video_upload_success(tmp_path, monkeypatch):
+    """Upload a video file to /videos."""
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir()
+    monkeypatch.setenv("VIDEOS_DIR", str(videos_dir))
+
+    response = client.post("/video/upload", files={"file": _fake_video_file()})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["filename"] == "test.mp4"
+    assert data["size_bytes"] > 0
+    assert (videos_dir / "test.mp4").exists()
+
+
+def test_video_upload_invalid_filename(tmp_path, monkeypatch):
+    """Upload with invalid filename (path traversal, wrong extension)."""
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir()
+    monkeypatch.setenv("VIDEOS_DIR", str(videos_dir))
+
+    # Path traversal
+    bad_file = ("../evil.mp4", io.BytesIO(b"x"), "video/mp4")
+    response = client.post("/video/upload", files={"file": bad_file})
+    assert response.status_code == 400
+
+    # Wrong extension
+    bad_file = ("test.txt", io.BytesIO(b"x"), "text/plain")
+    response = client.post("/video/upload", files={"file": bad_file})
+    assert response.status_code == 400
+
+    # Empty filename - FastAPI validates this as 422
+    bad_file = ("", io.BytesIO(b"x"), "video/mp4")
+    response = client.post("/video/upload", files={"file": bad_file})
+    assert response.status_code in (400, 422)
+
+
+def test_video_upload_duplicate(tmp_path, monkeypatch):
+    """Upload duplicate video returns 409."""
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir()
+    monkeypatch.setenv("VIDEOS_DIR", str(videos_dir))
+    (videos_dir / "test.mp4").write_bytes(b"existing")
+
+    response = client.post("/video/upload", files={"file": _fake_video_file()})
+    assert response.status_code == 409
+
+
+def test_gui_page_served(tmp_path, monkeypatch):
+    """GET /gui serves the GUI HTML page."""
+    # The static files are mounted in the app, so we test via the client
+    response = client.get("/gui")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Video Encoding GUI" in response.text
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_start_encode_job_success(mock_get_client, videos):
+    """Start a single encode job returns job_id."""
+    _, data_dir = videos
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {c: True for c in ("h264", "vp8", "vp9", "hevc", "av1_aom", "av1_svt")},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    # Mock encode_video to return a fake output
+    fake_out = data_dir / "video_encode_h264_test.mp4"
+    fake_out.write_bytes(b"encoded")
+    mock_get_client.return_value.encode_video.return_value = fake_out
+
+    response = client.post("/video/job/encode", data={
+        "video": "clip.mp4",
+        "codec": "h264",
+        "start": "0",
+        "duration": "10",
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert "job_id" in data
+    assert data["status"] == "pending"
+    assert data["job_id"].startswith("job_")
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_start_encode_job_invalid_codec(mock_get_client, videos):
+    """Start encode job with unavailable codec returns 400."""
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {"h264": True, "vp9": False},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    response = client.post("/video/job/encode", data={
+        "video": "clip.mp4",
+        "codec": "vp9",
+    })
+    assert response.status_code == 400
+    assert "not available" in response.json()["detail"]
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_start_encode_job_unknown_video(mock_get_client, videos):
+    """Start encode job with unknown video returns 404."""
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {"h264": True},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    response = client.post("/video/job/encode", data={
+        "video": "missing.mp4",
+        "codec": "h264",
+    })
+    assert response.status_code == 404
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_start_ladder_job_success(mock_get_client, videos):
+    """Start a ladder job returns job_id."""
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {c: True for c in ("h264", "vp9", "hevc", "av1_aom", "av1_svt")},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    # Probe returns source height and fps
+    mock_get_client.return_value.probe_video.return_value = {
+        "format": {"duration": "10.0", "size": "1000000", "bit_rate": "800000", "nb_streams": 1},
+        "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264",
+                     "width": 1920, "height": 1080, "avg_frame_rate": "24/1",
+                     "pix_fmt": "yuv420p", "bit_rate": "800000"}],
+    }
+
+    response = client.post("/video/job/ladder", data={
+        "video": "clip.mp4",
+        "codec": "h264",
+        "start": "0",
+        "duration": "10",
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert "job_id" in data
+    assert data["status"] == "pending"
+    assert data["job_id"].startswith("job_")
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_start_ladder_job_vp8_rejected(mock_get_client, videos):
+    """VP8 is rejected for ladder jobs."""
+    mock_get_client.return_value.get_codecs.return_value = {
+        "codecs": {"vp8": True},
+        "filters": {"vmaf": False, "libvmaf": False},
+    }
+    response = client.post("/video/job/ladder", data={
+        "video": "clip.mp4",
+        "codec": "vp8",
+    })
+    assert response.status_code == 422
+    assert "vp8 is not supported" in response.json()["detail"]
+
+
+def test_list_jobs(videos):
+    """GET /video/jobs returns list of jobs."""
+    response = client.get("/video/jobs")
+    assert response.status_code == 200
+    data = response.json()
+    assert "jobs" in data
+    assert isinstance(data["jobs"], list)
+
+
+def test_get_job_not_found(videos):
+    """GET /video/job/{job_id} returns 404 for unknown job."""
+    response = client.get("/video/job/nonexistent")
+    assert response.status_code == 404

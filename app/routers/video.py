@@ -10,17 +10,25 @@ POST /video/encode          transcode to VP8, VP9, HEVC, AV1 (P2 Ex 2)
 POST /video/encode-compare  codec comparison at same bitrate (P2 Ex 3)
 POST /video/ladder          encoding ladder 1080p/720p/480p/360p, kept in ./outputs (P2 Ex 4)
 POST /video/hls-package     package ladder renditions as HLS (P2 Ex 5)
+POST /video/upload          upload a video to /videos (P2 Ex 6)
+POST /video/job/encode      start single encode job (P2 Ex 6)
+POST /video/job/ladder      start encoding ladder job (P2 Ex 6)
+GET  /video/jobs            list all encoding jobs (P2 Ex 6)
+GET  /video/job/{job_id}    get job status (P2 Ex 6)
 
 Source videos are referenced by plain file name only and resolved inside
 /videos (mounted read-only). FFmpeg runs only in the worker.
 """
 import json
+import os
+import shutil
 import time
+import uuid
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
@@ -37,6 +45,7 @@ from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoRespo
 from services.ffmpeg_client import get_ffmpeg_client, list_videos, resolve_video
 from services.ladder import LADDER_CODECS, RUNG_SIZES, run_ladder
 from services.video_info import summarize_probe
+from services.job_manager import get_job_manager, Job
 
 router = APIRouter(prefix="/video", tags=["video"])
 
@@ -934,3 +943,238 @@ def hls_package(
         raise public_error(502, "HLS packaging failed", e)
 
     return HLSPackageResponse(**result)
+
+
+# ============================================================
+# P2 Ex 6: Video upload and job management (GUI)
+# ============================================================
+
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v")
+
+
+def _videos_dir() -> Path:
+    """Get videos directory at request time (tests override via env)."""
+    return Path(os.environ.get("VIDEOS_DIR", "/videos"))
+
+
+def _validate_video_filename(filename: str) -> bool:
+    """Validate video filename (same rules as worker's safe_video_path)."""
+    if not filename or filename in (".", ".."):
+        return False
+    if os.path.isabs(filename) or "/" in filename or "\\" in filename or "\x00" in filename:
+        return False
+    if not filename.lower().endswith(VIDEO_EXTENSIONS):
+        return False
+    return True
+
+
+@router.post("/upload")
+async def upload_video(file: UploadFile = File(...)) -> dict:
+    """Upload a video file to /videos directory.
+
+    The video can then be used as source for encoding jobs.
+    Only plain video file names are accepted (no paths, no traversal).
+    """
+    if not file.filename:
+        raise HTTPException(400, "No filename provided")
+
+    if not _validate_video_filename(file.filename):
+        raise HTTPException(400, "Invalid video filename")
+
+    # Ensure videos directory exists
+    videos_dir = _videos_dir()
+    videos_dir.mkdir(parents=True, exist_ok=True)
+
+    dest_path = videos_dir / file.filename
+    if dest_path.exists():
+        raise HTTPException(409, f"Video '{file.filename}' already exists")
+
+    try:
+        # Stream the file to disk
+        with open(dest_path, "wb") as f:
+            shutil.copyfileobj(file.file, f)
+
+        size = dest_path.stat().st_size
+        return {"filename": file.filename, "size_bytes": size}
+    except Exception as e:
+        # Clean up on error
+        dest_path.unlink(missing_ok=True)
+        raise public_error(500, "Video upload failed", e)
+
+
+# Job request/response schemas for the GUI
+class EncodeJobRequest(dict):
+    """Request body for starting a single encode job."""
+    pass
+
+
+class LadderJobRequest(dict):
+    """Request body for starting a ladder job."""
+    pass
+
+
+class JobResponse(dict):
+    """Job status response."""
+    pass
+
+
+@router.post("/job/encode")
+def start_encode_job(
+    video: str = Form(..., max_length=255, description="Source video file name"),
+    codec: EncodeCodec = Form(..., description="Target codec"),
+    start: int = Form(0, ge=0, le=START_MAX_S, description="Start time in seconds"),
+    duration: int = Form(10, ge=1, le=DURATION_MAX_S, description="Segment length in seconds"),
+    bitrate: Optional[int] = Form(None, ge=50, le=50000, description="Target bitrate in kbps"),
+) -> dict:
+    """Start a single codec encoding job (non-blocking).
+
+    Returns a job_id that can be polled via GET /video/job/{job_id}.
+    The job runs in the background using the existing /video/encode logic.
+    """
+    # Validate video exists
+    try:
+        source = resolve_video(video)
+    except FileNotFoundError:
+        raise HTTPException(404, "Video not found")
+    if source is None:
+        raise HTTPException(400, "Invalid video name")
+
+    # Check codec availability
+    client = get_ffmpeg_client()
+    try:
+        codecs_info = client.get_codecs()
+    except Exception as e:
+        raise public_error(502, "Video codecs check failed", e)
+
+    if not codecs_info["codecs"].get(codec.value, False):
+        raise HTTPException(400, f"Codec '{codec.value}' is not available in the worker")
+
+    # Create job
+    job_manager = get_job_manager()
+    job = job_manager.create_job(
+        job_type="encode",
+        video=video,
+        codec=codec.value,
+        bitrate=bitrate,
+        start=start,
+        duration=duration,
+    )
+
+    # Run the encode in background
+    def run_encode():
+        job_manager.set_running(job.job_id)
+        try:
+            output_path = client.encode_video(
+                video, codec.value, start, duration, bitrate
+            )
+            # Move to outputs for persistence (same as ladder)
+            outputs_dir = Path(os.environ.get("OUTPUTS_DIR", "/outputs"))
+            job_dir = outputs_dir / f"job_{job.job_id}"
+            job_dir.mkdir(parents=True, exist_ok=True)
+            final_path = job_dir / output_path.name
+            shutil.move(str(output_path), str(final_path))
+            job_manager.set_done(job.job_id, output_file=str(final_path.relative_to(outputs_dir)))
+        except Exception as e:
+            job_manager.set_failed(job.job_id, str(e))
+
+    import threading
+    thread = threading.Thread(target=run_encode, daemon=True)
+    thread.start()
+
+    return {"job_id": job.job_id, "status": "pending", "message": "Job started"}
+
+
+@router.post("/job/ladder")
+def start_ladder_job(
+    video: str = Form(..., max_length=255, description="Source video file name"),
+    codec: EncodeCodec = Form(EncodeCodec.h264, description="Codec for all rungs"),
+    start: int = Form(0, ge=0, le=START_MAX_S, description="Start time in seconds"),
+    duration: int = Form(10, ge=1, le=DURATION_MAX_S, description="Segment length in seconds"),
+) -> dict:
+    """Start an encoding ladder job (non-blocking).
+
+    Returns a job_id that can be polled via GET /video/job/{job_id}.
+    The job runs in the background using the existing /video/ladder logic.
+    """
+    if codec.value not in LADDER_CODECS:
+        raise HTTPException(422, "vp8 is not supported for the ladder: every rung is MP4 + AAC "
+                            "and VP8 cannot be stored in MP4. Use h264, vp9, hevc, av1_aom or av1_svt.")
+
+    # Validate video exists
+    try:
+        source = resolve_video(video)
+    except FileNotFoundError:
+        raise HTTPException(404, "Video not found")
+    if source is None:
+        raise HTTPException(400, "Invalid video name")
+
+    # Check codec availability
+    client = get_ffmpeg_client()
+    try:
+        codecs_info = client.get_codecs()
+    except Exception as e:
+        raise public_error(502, "Video codecs check failed", e)
+
+    if not codecs_info["codecs"].get(codec.value, False):
+        raise HTTPException(400, f"Codec '{codec.value}' is not available in the worker")
+
+    # Get source info for ladder
+    try:
+        summary = summarize_probe(client.probe_video(source.name))
+    except Exception as e:
+        raise public_error(502, "Video probe failed", e)
+    stream = summary["video"] or {}
+    if not stream.get("fps"):
+        raise HTTPException(400, "The source video has no usable frame rate")
+
+    # Create job
+    job_manager = get_job_manager()
+    job = job_manager.create_job(
+        job_type="ladder",
+        video=video,
+        codec=codec.value,
+        start=start,
+        duration=duration,
+    )
+
+    # Run the ladder in background
+    def run_ladder_job():
+        job_manager.set_running(job.job_id)
+        try:
+            def on_progress(done: int, total: int, rung_result: dict):
+                progress = int((done / total) * 100)
+                job_manager.set_progress(job.job_id, progress, rungs_done=done, rungs_total=total)
+
+            result = run_ladder(
+                client, source.name, codec.value, start, duration,
+                source_height=stream.get("height"), fps=stream["fps"],
+                outputs_dir=Path(os.environ.get("OUTPUTS_DIR", "/outputs")),
+                on_progress=on_progress
+            )
+            job_manager.set_done(job.job_id, ladder_job_id=result["job_id"])
+        except Exception as e:
+            job_manager.set_failed(job.job_id, str(e))
+
+    import threading
+    thread = threading.Thread(target=run_ladder_job, daemon=True)
+    thread.start()
+
+    return {"job_id": job.job_id, "status": "pending", "message": "Job started"}
+
+
+@router.get("/jobs")
+def list_jobs() -> dict:
+    """List all encoding jobs."""
+    job_manager = get_job_manager()
+    jobs = job_manager.list_jobs()
+    return {"jobs": [job.to_dict() for job in jobs]}
+
+
+@router.get("/job/{job_id}")
+def get_job(job_id: str) -> dict:
+    """Get job status by ID."""
+    job_manager = get_job_manager()
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "Job not found")
+    return job.to_dict()

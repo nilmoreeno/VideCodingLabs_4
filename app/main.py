@@ -5,6 +5,7 @@ This module creates the FastAPI app with all endpoints registered.
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.errors import validation_error_handler
@@ -35,7 +36,7 @@ app.include_router(battle.router)
 app.include_router(version.router)
 app.include_router(video.router)
 
-# Serve static files for the HLS web player (P2 Ex 5)
+# Serve static files for the HLS web player (P2 Ex 5) and GUI (P2 Ex 6)
 static_dir = Path(__file__).parent.parent / "static"
 if static_dir.is_dir():
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
@@ -71,6 +72,17 @@ async def root() -> dict:
             "jpeg_encode": "/jpeg/encode",
             "battle": "/battle",
             "video_list": "/video/list",
-            "video_resolution": "/video/resolution"
+            "video_resolution": "/video/resolution",
+            "gui": "/gui"
         }
     }
+
+
+@app.get("/gui", tags=["gui"])
+async def gui() -> FileResponse:
+    """Serve the video encoding GUI (P2 Ex 6)."""
+    gui_path = static_dir / "gui.html"
+    if not gui_path.is_file():
+        from fastapi import HTTPException
+        raise HTTPException(404, "GUI not found")
+    return FileResponse(gui_path)
