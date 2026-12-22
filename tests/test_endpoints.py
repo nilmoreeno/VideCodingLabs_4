@@ -2599,56 +2599,193 @@ def test_ffmpeg_client_vmaf_unreachable_and_unconfigured(tmp_path, monkeypatch):
 
 import io
 
-def _fake_video_file():
-    """Create a fake video file for upload tests."""
-    return ("test.mp4", io.BytesIO(b"fake video content"), "video/mp4")
+def _fake_video_file(name="test.mp4", content=b"fake video content"):
+    """A (name, bytes, type) tuple for upload tests; the worker check is mocked."""
+    return (name, io.BytesIO(content), "video/mp4")
 
 
-def test_video_upload_success(tmp_path, monkeypatch):
-    """Upload a video file to /videos."""
+@pytest.fixture
+def upload_dirs(tmp_path, monkeypatch):
+    """Empty /videos and /uploads dirs (uploads created by the endpoint)."""
     videos_dir = tmp_path / "videos"
     videos_dir.mkdir()
+    uploads_dir = tmp_path / "uploads"     # UPLOADS_DIR is set by tests/conftest.py
     monkeypatch.setenv("VIDEOS_DIR", str(videos_dir))
+    return videos_dir, uploads_dir
+
+
+def _upload_files(uploads_dir):
+    """Every file left in the uploads dir, hidden ones included."""
+    return sorted(p.name for p in uploads_dir.iterdir()) if uploads_dir.is_dir() else []
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_upload_success(mock_get_client, upload_dirs):
+    """The upload goes to /uploads (never /videos), is checked with ffprobe and listed."""
+    videos_dir, uploads_dir = upload_dirs
+    mock_get_client.return_value.probe_video.return_value = INFO_PROBE
 
     response = client.post("/video/upload", files={"file": _fake_video_file()})
     assert response.status_code == 200
-    data = response.json()
-    assert data["filename"] == "test.mp4"
-    assert data["size_bytes"] > 0
-    assert (videos_dir / "test.mp4").exists()
+    assert response.json() == {"filename": "test.mp4", "size_bytes": 18}
+    assert (uploads_dir / "test.mp4").read_bytes() == b"fake video content"
+    assert _upload_files(uploads_dir) == ["test.mp4"]       # no temp file left
+    assert list(videos_dir.iterdir()) == []
+    # the check ran on the hidden temporary name, through the worker
+    checked = mock_get_client.return_value.probe_video.call_args[0][0]
+    assert checked.startswith(".upload_") and checked.endswith(".mp4")
+    # usable like any source video
+    names = [v["name"] for v in client.get("/video/list").json()["videos"]]
+    assert names == ["test.mp4"]
 
 
-def test_video_upload_invalid_filename(tmp_path, monkeypatch):
-    """Upload with invalid filename (path traversal, wrong extension)."""
-    videos_dir = tmp_path / "videos"
-    videos_dir.mkdir()
-    monkeypatch.setenv("VIDEOS_DIR", str(videos_dir))
-
-    # Path traversal
-    bad_file = ("../evil.mp4", io.BytesIO(b"x"), "video/mp4")
-    response = client.post("/video/upload", files={"file": bad_file})
-    assert response.status_code == 400
-
-    # Wrong extension
-    bad_file = ("test.txt", io.BytesIO(b"x"), "text/plain")
-    response = client.post("/video/upload", files={"file": bad_file})
-    assert response.status_code == 400
-
-    # Empty filename - FastAPI validates this as 422
-    bad_file = ("", io.BytesIO(b"x"), "video/mp4")
-    response = client.post("/video/upload", files={"file": bad_file})
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_upload_invalid_filename(mock_get_client, upload_dirs):
+    """Path traversal, wrong extension or no name: refused before anything is written."""
+    _, uploads_dir = upload_dirs
+    for bad in ("../evil.mp4", "test.txt", ".."):
+        response = client.post("/video/upload", files={"file": (bad, io.BytesIO(b"x"), "video/mp4")})
+        assert response.status_code == 400, bad
+    # empty file name: FastAPI rejects it as a missing file (422)
+    response = client.post("/video/upload", files={"file": ("", io.BytesIO(b"x"), "video/mp4")})
     assert response.status_code in (400, 422)
+    assert _upload_files(uploads_dir) == []
+    mock_get_client.return_value.probe_video.assert_not_called()
 
 
-def test_video_upload_duplicate(tmp_path, monkeypatch):
-    """Upload duplicate video returns 409."""
-    videos_dir = tmp_path / "videos"
-    videos_dir.mkdir()
-    monkeypatch.setenv("VIDEOS_DIR", str(videos_dir))
-    (videos_dir / "test.mp4").write_bytes(b"existing")
+@pytest.mark.parametrize("where", ["videos", "uploads"])
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_upload_name_taken_409(mock_get_client, upload_dirs, where):
+    """A name that exists in /videos or /uploads is refused (no silent shadowing)."""
+    videos_dir, uploads_dir = upload_dirs
+    uploads_dir.mkdir()
+    existing = (videos_dir if where == "videos" else uploads_dir) / "test.mp4"
+    existing.write_bytes(b"existing")
 
     response = client.post("/video/upload", files={"file": _fake_video_file()})
     assert response.status_code == 409
+    assert "already exists" in response.json()["detail"]
+    assert existing.read_bytes() == b"existing"
+    assert _upload_files(uploads_dir) == (["test.mp4"] if where == "uploads" else [])
+    mock_get_client.return_value.probe_video.assert_not_called()
+
+
+@pytest.mark.parametrize("probe_result", [
+    RuntimeError("FFmpeg /video/probe failed: HTTP 500 /uploads/.upload_x.mp4"),
+    {"format": {"duration": "3.0"}, "streams": [{"codec_type": "audio", "codec_name": "aac"}]},
+    {"format": {}, "streams": [{"codec_type": "video", "codec_name": "h264"}]},
+])
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_upload_not_a_video_400(mock_get_client, upload_dirs, probe_result):
+    """ffprobe fails, no video stream or no duration: 400 and the file is deleted."""
+    _, uploads_dir = upload_dirs
+    if isinstance(probe_result, Exception):
+        mock_get_client.return_value.probe_video.side_effect = probe_result
+    else:
+        mock_get_client.return_value.probe_video.return_value = probe_result
+
+    response = client.post("/video/upload", files={"file": _fake_video_file()})
+    assert response.status_code == 400
+    assert "Not a valid video file" in response.json()["detail"]
+    assert "/uploads" not in response.text           # no paths or stderr back
+    assert _upload_files(uploads_dir) == []
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_upload_worker_unreachable_503(mock_get_client, upload_dirs):
+    """Without the worker the file cannot be checked: 503, nothing kept."""
+    from services.ffmpeg_client import WorkerUnavailableError
+    _, uploads_dir = upload_dirs
+    mock_get_client.return_value.probe_video.side_effect = WorkerUnavailableError("down")
+
+    response = client.post("/video/upload", files={"file": _fake_video_file()})
+    assert response.status_code == 503
+    assert _upload_files(uploads_dir) == []
+
+
+@patch(VIDEO_CLIENT_PATCH)
+def test_video_upload_too_large_413(mock_get_client, upload_dirs, monkeypatch):
+    """Over the upload limit: 413 while streaming, partial file deleted, no check run."""
+    import app.routers.video as video_router
+    _, uploads_dir = upload_dirs
+    monkeypatch.setattr(video_router, "MAX_VIDEO_UPLOAD_BYTES", 10)
+    monkeypatch.setattr(video_router, "UPLOAD_CHUNK_BYTES", 4)
+
+    response = client.post("/video/upload", files={"file": _fake_video_file()})
+    assert response.status_code == 413
+    assert _upload_files(uploads_dir) == []
+    mock_get_client.return_value.probe_video.assert_not_called()
+
+
+def test_video_upload_limits_and_threadpool():
+    """200 MB body limit on /video/upload only; plain def (blocking I/O in the threadpool)."""
+    import inspect
+    from app import limits
+    from app.routers.video import upload_video
+    middleware = next(m for m in app.user_middleware if m.cls is limits.BodySizeLimitMiddleware)
+    assert limits.MAX_VIDEO_UPLOAD_BYTES == 200 * 1024 * 1024
+    assert middleware.kwargs["limits"]["/video/upload"] == limits.MAX_VIDEO_UPLOAD_REQUEST_BYTES
+    assert middleware.kwargs["default"] == limits.MAX_REQUEST_BYTES     # others stay 20 MB
+    assert not inspect.iscoroutinefunction(upload_video)
+
+
+def test_video_upload_dir_writable_in_container(real_env):
+    """The configured upload dir is writable and is not the read-only /videos.
+
+    This is the check that would have caught the Ex 6 bug (uploads written
+    into /videos, mounted :ro). It uses the real container environment
+    (the real_env fixture, tests/conftest.py), so it runs with `docker compose run api
+    pytest` (and in CI) and is skipped elsewhere.
+    """
+    import os
+    import tempfile
+    from pathlib import Path
+    if not real_env["UPLOADS_DIR"] or not Path(real_env["UPLOADS_DIR"]).is_dir():
+        pytest.skip("not running in the API container with the ./uploads mount")
+    uploads = Path(real_env["UPLOADS_DIR"]).resolve()
+    videos = Path(real_env["VIDEOS_DIR"] or "/videos").resolve()
+    assert uploads != videos
+    # really write (and remove) a hidden file: os.access alone can be wrong on mounts
+    with tempfile.NamedTemporaryFile(dir=uploads, prefix=".writetest_"):
+        pass
+    if videos.is_dir():
+        assert not os.access(videos, os.W_OK), "/videos should be mounted read-only"
+
+
+def test_compose_uploads_mount_writable_for_api():
+    """docker-compose.yml: the api's UPLOADS_DIR is mounted read-write, the worker's :ro.
+
+    Text check (no YAML library in the image). The compose file is not copied
+    into the API image, so this runs where the repo is mounted (e.g. the
+    real-ffmpeg test run) and is skipped in the API container.
+    """
+    from pathlib import Path
+    compose = Path(__file__).resolve().parent.parent / "docker-compose.yml"
+    if not compose.is_file():
+        pytest.skip("docker-compose.yml not available here")
+    text = compose.read_text(encoding="utf-8")
+    api, worker = text.split("\n  ffmpeg:\n", 1)
+    assert "- UPLOADS_DIR=/uploads" in api and "- UPLOADS_DIR=/uploads" in worker
+    assert "- ./uploads:/uploads\n" in api                # writable for the API
+    assert "- ./uploads:/uploads:ro" in worker             # read-only for the worker
+    assert "- ./videos:/videos:ro" in api                  # /videos stays read-only
+
+
+def test_resolve_video_searches_videos_then_uploads(upload_dirs):
+    """Same lookup order as the worker's safe_video_path; list shows each name once."""
+    from services.ffmpeg_client import list_videos, resolve_video
+    videos_dir, uploads_dir = upload_dirs
+    uploads_dir.mkdir()
+    (videos_dir / "both.mp4").write_bytes(b"v")
+    (uploads_dir / "both.mp4").write_bytes(b"u")
+    (uploads_dir / "up.mp4").write_bytes(b"u")
+    (uploads_dir / ".upload_tmp.mp4").write_bytes(b"in progress")
+    assert resolve_video("both.mp4") == (videos_dir / "both.mp4").resolve()
+    assert resolve_video("up.mp4") == (uploads_dir / "up.mp4").resolve()
+    with pytest.raises(FileNotFoundError):
+        resolve_video("none.mp4")
+    assert resolve_video("none.mp4", must_exist=False) == (videos_dir / "none.mp4").resolve()
+    assert [v["name"] for v in list_videos()] == ["both.mp4", "up.mp4"]
 
 
 def test_gui_page_served(tmp_path, monkeypatch):

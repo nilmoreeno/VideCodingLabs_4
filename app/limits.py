@@ -44,6 +44,13 @@ MAX_JPEG_ENCODE_PIXELS = 1_000_000   # ~45 s worst case; amazonas_1_2.jpg (0.34 
 # pretty-printed JSON and still stops multi-MB bodies before parsing.
 MAX_JSON_BODY_BYTES = 512 * 1024
 
+# POST /video/upload (P2 Ex 6) only: 200 MB holds about 3-5 min of 1080p H.264
+# at 5-10 Mbit/s, more than a demo needs (every encode operation uses at most
+# 30 s of a video). The file is streamed to disk in chunks and counted, never
+# read into memory. Every other route keeps MAX_REQUEST_BYTES (20 MB).
+MAX_VIDEO_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_VIDEO_UPLOAD_REQUEST_BYTES = MAX_VIDEO_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
+
 # Pillow warns above MAX_IMAGE_PIXELS and only raises above twice that; make
 # the warning an error so the limit really is MAX_IMAGE_PIXELS.
 # https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.open

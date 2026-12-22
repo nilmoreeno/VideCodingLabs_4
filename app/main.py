@@ -9,7 +9,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.errors import validation_error_handler
-from app.limits import BodySizeLimitMiddleware, MAX_JSON_BODY_BYTES, MAX_REQUEST_BYTES
+from app.limits import (BodySizeLimitMiddleware, MAX_JSON_BODY_BYTES, MAX_REQUEST_BYTES,
+                        MAX_VIDEO_UPLOAD_REQUEST_BYTES)
 # Import routers
 from app.routers import color, image, jpeg, battle, version, video
 
@@ -24,9 +25,11 @@ app = FastAPI(
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 
 # Refuse request bodies larger than an image upload may be (Ex 10, E), and
-# JSON bodies for the pixel conversion larger than 512 KB (Ex 10, F)
+# JSON bodies for the pixel conversion larger than 512 KB (Ex 10, F).
+# Video uploads for the GUI (P2 Ex 6) get their own 200 MB limit.
 app.add_middleware(BodySizeLimitMiddleware, default=MAX_REQUEST_BYTES,
-                   limits={"/color/": MAX_JSON_BODY_BYTES})
+                   limits={"/color/": MAX_JSON_BODY_BYTES,
+                           "/video/upload": MAX_VIDEO_UPLOAD_REQUEST_BYTES})
 
 # Register routers
 app.include_router(color.router)

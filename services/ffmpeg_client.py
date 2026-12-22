@@ -15,7 +15,7 @@ from PIL import Image
 
 
 # ============================================================
-# S2 source videos (./videos mounted read-only at /videos)
+# Source videos: ./videos read-only at /videos, GUI uploads in /uploads (P2 Ex 6)
 # ============================================================
 
 # Must match VIDEO_EXTENSIONS in ffmpeg_worker.py
@@ -27,19 +27,55 @@ def videos_dir() -> Path:
     return Path(os.environ.get("VIDEOS_DIR", "/videos"))
 
 
+def uploads_dir() -> Path:
+    """Writable directory for videos uploaded through the GUI (P2 Ex 6).
+
+    ./uploads on the host: read-write in the API, read-only in the worker.
+    /videos stays read-only, so uploads can never go there.
+    """
+    return Path(os.environ.get("UPLOADS_DIR", "/uploads"))
+
+
+def source_dirs() -> list:
+    """Directories searched for a source video name, in lookup order."""
+    return [videos_dir(), uploads_dir()]
+
+
 def list_videos() -> list:
-    """Names and sizes of the video files directly inside videos_dir()."""
-    base = videos_dir()
-    if not base.is_dir():
-        return []
-    videos = []
-    for entry in sorted(base.iterdir()):
-        if entry.name.startswith(".") or not entry.name.lower().endswith(VIDEO_EXTENSIONS):
+    """Names and sizes of the video files in /videos and then /uploads.
+
+    A name is listed once: the one in /videos wins (same order as
+    resolve_video), although uploads refuse names that already exist.
+    """
+    videos, seen = [], set()
+    for base in source_dirs():
+        if not base.is_dir():
             continue
-        if resolve_video(entry.name, must_exist=False) is None or not entry.is_file():
-            continue   # e.g. a symlink pointing outside the directory
-        videos.append({"name": entry.name, "size_bytes": entry.stat().st_size})
+        for entry in sorted(base.iterdir()):
+            if entry.name.startswith(".") or not entry.name.lower().endswith(VIDEO_EXTENSIONS):
+                continue   # also skips the API's hidden in-progress uploads
+            if entry.name in seen or not entry.is_file() \
+                    or _resolve_in(base, entry.name) is None:
+                continue   # e.g. a symlink pointing outside the directory
+            seen.add(entry.name)
+            videos.append({"name": entry.name, "size_bytes": entry.stat().st_size})
     return videos
+
+
+def valid_video_name(name: str) -> bool:
+    """A plain file name with a video extension (no path parts, no '..')."""
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or "\x00" in name or os.path.isabs(name):
+        return False
+    return name.lower().endswith(VIDEO_EXTENSIONS)
+
+
+def _resolve_in(base: Path, name: str) -> Optional[Path]:
+    """`name` resolved (symlinks followed) directly inside `base`, or None."""
+    base = base.resolve()
+    path = (base / name).resolve()
+    return path if path.parent == base else None
 
 
 def resolve_video(name: str, must_exist: bool = True) -> Optional[Path]:
@@ -47,22 +83,26 @@ def resolve_video(name: str, must_exist: bool = True) -> Optional[Path]:
 
     Same rules as safe_path() in the worker: no absolute paths, no directory
     parts, no '..', a video extension, and the resolved path (symlinks
-    followed) directly inside videos_dir(). With must_exist, a name that is
-    valid but not an existing file raises FileNotFoundError.
+    followed) directly inside videos_dir() or uploads_dir(), looked up in
+    that order (same as safe_video_path() in the worker). With must_exist,
+    a name that is valid but not an existing file raises FileNotFoundError;
+    without it, the path in videos_dir() is returned.
     """
-    if not isinstance(name, str) or not name or name in (".", ".."):
+    if not valid_video_name(name):
         return None
-    if "/" in name or "\\" in name or "\x00" in name or os.path.isabs(name):
+    paths = [_resolve_in(base, name) for base in source_dirs()]
+    if paths[0] is None:
         return None
-    if not name.lower().endswith(VIDEO_EXTENSIONS):
-        return None
-    base = videos_dir().resolve()
-    path = (base / name).resolve()
-    if path.parent != base:
-        return None
-    if must_exist and not path.is_file():
+    for path in paths:
+        if path is not None and path.is_file():
+            return path
+    if must_exist:
         raise FileNotFoundError(name)
-    return path
+    return paths[0]
+
+
+class WorkerUnavailableError(RuntimeError):
+    """The worker is not configured or cannot be reached (not a bad input)."""
 
 
 class FFmpegClient:
@@ -420,17 +460,22 @@ class FFmpegClient:
         Nothing is written to the shared data dir.
 
         Raises:
-            RuntimeError: worker not configured, unreachable or failing.
+            WorkerUnavailableError: worker not configured or unreachable.
+            RuntimeError: the worker answered with a failure (e.g. ffprobe
+                could not read the file).
         """
         if not self.base_url:
-            raise RuntimeError("FFMPEG_SERVICE_URL is not set")
+            raise WorkerUnavailableError("FFMPEG_SERVICE_URL is not set")
         try:
             response = requests.post(f"{self.base_url}/video/probe",
                                      json={"input_video": video},
                                      timeout=self.PROBE_HTTP_TIMEOUT_S)
+        except requests.RequestException as e:
+            raise WorkerUnavailableError(f"FFmpeg worker /video/probe unreachable: {e}") from e
+        try:
             result = response.json()
-        except (requests.RequestException, ValueError) as e:
-            raise RuntimeError(f"FFmpeg worker /video/probe unreachable: {e}") from e
+        except ValueError as e:
+            raise RuntimeError(f"FFmpeg worker /video/probe: invalid JSON: {e}") from e
         probe = result.get("probe") if isinstance(result, dict) else None
         # probe checked first: if it is a dict, result is a dict too
         if not isinstance(probe, dict) or response.status_code != 200 \

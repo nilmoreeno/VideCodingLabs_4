@@ -72,6 +72,9 @@ PIX_FMT_BY_SUBSAMPLING = {
 # S2 videos: source files are read from VIDEOS_DIR (./videos mounted
 # read-only), outputs are written to DATA_DIR like every other operation.
 VIDEOS_DIR = os.environ.get("VIDEOS_DIR", "/videos")
+# P2 Ex 6: videos uploaded through the GUI (./uploads, read-only here, written
+# by the API). Searched after VIDEOS_DIR, same name rules.
+UPLOADS_DIR = os.environ.get("UPLOADS_DIR", "/uploads")
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v")
 
 # POST /video/resize (S2 Ex 2). Video outputs cannot use OUTPUT_LIMITS
@@ -373,13 +376,20 @@ def safe_path(name):
 
 
 def safe_video_path(name):
-    """Map a source video name to a path inside VIDEOS_DIR, or None (S2).
+    """Map a source video name to a path inside VIDEOS_DIR or UPLOADS_DIR, or None.
 
     Same rules as safe_path, plus the name must have a video extension.
+    VIDEOS_DIR is searched first, then UPLOADS_DIR (P2 Ex 6; same order as
+    resolve_video() in the API). If the file is in neither, the VIDEOS_DIR
+    path is returned, so callers answer "not found" as before.
     """
     if not isinstance(name, str) or not name.lower().endswith(VIDEO_EXTENSIONS):
         return None
-    return _plain_name_in(VIDEOS_DIR, name)
+    path = _plain_name_in(VIDEOS_DIR, name)
+    if path is None or os.path.isfile(path):
+        return path
+    upload = _plain_name_in(UPLOADS_DIR, name)
+    return upload if upload is not None and os.path.isfile(upload) else path
 
 
 def safe_output_path(output_dir, name):

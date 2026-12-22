@@ -532,6 +532,39 @@ def test_video_probe_fixed_command(chroma_worker):
     assert fake.kwargs[0]["timeout"] == ffmpeg_worker.VIDEO_PROBE_TIMEOUT_S
 
 
+def test_video_probe_reads_upload(chroma_worker):
+    """P2 Ex 6: a name only in UPLOADS_DIR (GUI upload) is probed from there."""
+    from pathlib import Path
+    base, fake, _, _ = chroma_worker
+    fake.probe_stdout = FAKE_PROBE_STDOUT
+    uploads = Path(ffmpeg_worker.UPLOADS_DIR)       # per-test dir (tests/conftest.py)
+    uploads.mkdir()
+    (uploads / "mine.mp4").write_bytes(b"uploaded")
+    r = _probe(base, input_video="mine.mp4")
+    assert r.status_code == 200
+    (cmd,) = fake.commands
+    assert cmd[-1] == str((uploads / "mine.mp4").resolve())
+
+
+def test_safe_video_path_lookup_order(tmp_path, monkeypatch):
+    """VIDEOS_DIR first, then UPLOADS_DIR; missing everywhere -> the VIDEOS_DIR path."""
+    import os
+    videos, uploads = tmp_path / "videos", tmp_path / "uploads"
+    videos.mkdir()
+    uploads.mkdir()
+    monkeypatch.setattr(ffmpeg_worker, "VIDEOS_DIR", str(videos))
+    monkeypatch.setattr(ffmpeg_worker, "UPLOADS_DIR", str(uploads))
+    (videos / "both.mp4").write_bytes(b"v")
+    (uploads / "both.mp4").write_bytes(b"u")
+    (uploads / "up.mp4").write_bytes(b"u")
+    real = os.path.realpath
+    assert ffmpeg_worker.safe_video_path("both.mp4") == real(videos / "both.mp4")
+    assert ffmpeg_worker.safe_video_path("up.mp4") == real(uploads / "up.mp4")
+    assert ffmpeg_worker.safe_video_path("none.mp4") == real(videos / "none.mp4")
+    assert ffmpeg_worker.safe_video_path("../up.mp4") is None
+    assert ffmpeg_worker.safe_video_path("up.txt") is None
+
+
 @pytest.mark.parametrize("overrides", [
     {"input_video": None}, {"input_video": "../outside.mp4"},
     {"input_video": "/etc/passwd"}, {"input_video": "clip.txt"},

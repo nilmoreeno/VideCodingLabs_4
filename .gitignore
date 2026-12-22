@@ -240,3 +240,8 @@ videos/
 
 # P2 Ex 4: ladder renditions kept for Ex 5 (HLS/DASH), never committed
 outputs/
+
+# P2 Ex 6: videos uploaded through the GUI, never committed. The folder is kept
+# (.gitkeep) so Docker does not create it on first start as root on Linux hosts.
+/uploads/*
+!/uploads/.gitkeep

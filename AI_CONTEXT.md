@@ -36,6 +36,8 @@ Two containers on the `practice1-network` bridge network (`docker-compose.yml`):
 - Both mount the named volume `shared_data` at `/data`.
 - Both bind-mount `./outputs` (git-ignored, read-write) at `/outputs` (env `OUTPUTS_DIR`): files that
   must outlive a request (P2 Ex 4 ladder renditions, used by Ex 5) go there, never in `/data`.
+- `./uploads` (git-ignored except `.gitkeep`) at `/uploads` (env `UPLOADS_DIR`): GUI uploads (P2 Ex 6),
+  read-write in the API, **read-only in the worker**. Never write uploads into `/videos` (read-only).
 
 Request flow: client uploads to the API → the router validates and decodes the
 upload → `services/ffmpeg_client.py` writes an input file with a uuid name into
@@ -109,7 +111,9 @@ exactly the files it created, and the router returns the result.
 ## 4. Security and limits in place (new endpoints must respect them)
 
 API (`app/limits.py`, `app/errors.py`, `app/main.py`):
-- Uploads ≤ 20 MB (`BodySizeLimitMiddleware` + `open_upload_image`); `/color/*` JSON ≤ 512 KB.
+- Uploads ≤ 20 MB (`BodySizeLimitMiddleware` + `open_upload_image`); `/color/*` JSON ≤ 512 KB;
+  `POST /video/upload` ≤ 200 MB (`MAX_VIDEO_UPLOAD_BYTES`, streamed to disk in chunks, ffprobe-checked
+  through the worker's `/video/probe`, 409 if the name exists in `/videos` or `/uploads`).
 - Images ≤ 25 MP (Pillow bomb warning turned into an error); `/jpeg/encode` ≤ 1 MP.
 - CPU-heavy routes are plain `def` (threadpool) and wrapped in `@image_job`:
   max 4 concurrent jobs, 503 after 60 s wait.
@@ -133,7 +137,8 @@ so either can delete the other's files in `/data`). Limits: api 1.5 GB / 2 CPU /
   outputs saved there by hand, e.g. `bbb_20s.mp4` from Ex 5, used by Ex 6–10). `videos/` and all video extensions are in
   `.gitignore` and `.dockerignore`: **never commit or bake a video into an image.**
 - `./videos` is mounted read-only at `/videos` in **both** containers
-  (env `VIDEOS_DIR=/videos`); outputs go to the shared volume `/data`.
+  (env `VIDEOS_DIR=/videos`); outputs go to the shared volume `/data`. A name is looked up in
+  `/videos` first, then `/uploads` (same order in `resolve_video()` and `safe_video_path()`).
 - Source videos are passed by plain file name only: `safe_video_path()` in the
   worker and `resolve_video()` in `services/ffmpeg_client.py` (same rules as
   `safe_path()`, plus a video extension). `GET /video/list` shows the names.

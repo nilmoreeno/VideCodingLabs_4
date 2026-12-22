@@ -1,6 +1,6 @@
 """Video endpoints (S2 MPEG-4 lab).
 
-GET  /video/list            names of the source videos in /videos
+GET  /video/list            names of the source videos in /videos and /uploads
 POST /video/resolution      re-encode a segment of a video at another resolution (Ex 2)
 POST /video/chroma          re-encode a segment with 4:4:4 / 4:2:2 / 4:2:0 chroma (Ex 3)
 POST /video/chroma/compare  sizes of the same segment in the three modes (Ex 3)
@@ -10,14 +10,14 @@ POST /video/encode          transcode to VP8, VP9, HEVC, AV1 (P2 Ex 2)
 POST /video/encode-compare  codec comparison at same bitrate (P2 Ex 3)
 POST /video/ladder          encoding ladder 1080p/720p/480p/360p, kept in ./outputs (P2 Ex 4)
 POST /video/hls-package     package ladder renditions as HLS (P2 Ex 5)
-POST /video/upload          upload a video to /videos (P2 Ex 6)
+POST /video/upload          upload a video to /uploads, max 200 MB, ffprobe-checked (P2 Ex 6)
 POST /video/job/encode      start single encode job (P2 Ex 6)
 POST /video/job/ladder      start encoding ladder job (P2 Ex 6)
 GET  /video/jobs            list all encoding jobs (P2 Ex 6)
 GET  /video/job/{job_id}    get job status (P2 Ex 6)
 
 Source videos are referenced by plain file name only and resolved inside
-/videos (mounted read-only). FFmpeg runs only in the worker.
+/videos (mounted read-only), then /uploads (GUI uploads). FFmpeg runs only in the worker.
 """
 import json
 import os
@@ -33,7 +33,7 @@ from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
 from app.errors import public_error
-from app.limits import image_job
+from app.limits import image_job, MAX_VIDEO_UPLOAD_BYTES
 from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoResponse,
                          VideoListResponse, VideoTracksResponse, MotionVectorsResponse,
                          YUVHistogramResponse, GOPInfoResponse, GOPCompareParams,
@@ -42,7 +42,8 @@ from app.schemas import (ChromaCompareResponse, ChromaModeResult, VideoInfoRespo
                          VideoEncodeResponse, EncodeComparisonResponse,
                          EncodeComparisonResult, LadderResponse,
                          HLSPackageResponse, HLSRendition)
-from services.ffmpeg_client import get_ffmpeg_client, list_videos, resolve_video
+from services.ffmpeg_client import (get_ffmpeg_client, list_videos, resolve_video, uploads_dir,
+                                    valid_video_name, WorkerUnavailableError)
 from services.ladder import LADDER_CODECS, RUNG_SIZES, run_ladder
 from services.video_info import summarize_probe
 from services.job_manager import get_job_manager, Job
@@ -949,57 +950,96 @@ def hls_package(
 # P2 Ex 6: Video upload and job management (GUI)
 # ============================================================
 
-VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v")
+# Uploads are written in chunks of this size and counted (never read whole)
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
-def _videos_dir() -> Path:
-    """Get videos directory at request time (tests override via env)."""
-    return Path(os.environ.get("VIDEOS_DIR", "/videos"))
+def _video_name_taken(name: str) -> bool:
+    """True if a video with this name exists in /videos or /uploads.
 
-
-def _validate_video_filename(filename: str) -> bool:
-    """Validate video filename (same rules as worker's safe_video_path)."""
-    if not filename or filename in (".", ".."):
-        return False
-    if os.path.isabs(filename) or "/" in filename or "\\" in filename or "\x00" in filename:
-        return False
-    if not filename.lower().endswith(VIDEO_EXTENSIONS):
+    resolve_video() looks in /videos first, so an upload with the name of an
+    existing video would be silently shadowed; such uploads are refused.
+    """
+    try:
+        resolve_video(name)
+    except FileNotFoundError:
         return False
     return True
 
 
-@router.post("/upload")
-async def upload_video(file: UploadFile = File(...)) -> dict:
-    """Upload a video file to /videos directory.
+def _save_upload(file: UploadFile, dest: Path) -> int:
+    """Stream the upload into `dest` in chunks; 413 over MAX_VIDEO_UPLOAD_BYTES."""
+    size = 0
+    with open(dest, "xb") as out:
+        while True:
+            chunk = file.file.read(UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                return size
+            size += len(chunk)
+            if size > MAX_VIDEO_UPLOAD_BYTES:
+                raise HTTPException(413, "File too large (max "
+                                    f"{MAX_VIDEO_UPLOAD_BYTES // (1024 * 1024)} MB)")
+            out.write(chunk)
 
-    The video can then be used as source for encoding jobs.
-    Only plain video file names are accepted (no paths, no traversal).
+
+def _check_is_video(name: str) -> None:
+    """Refuse a file that is not a real video, using the worker's /video/probe.
+
+    Same ffprobe operation and summary as GET /video/info (S2 Ex 4): the file
+    must have a video stream and a positive duration.
     """
-    if not file.filename:
-        raise HTTPException(400, "No filename provided")
-
-    if not _validate_video_filename(file.filename):
-        raise HTTPException(400, "Invalid video filename")
-
-    # Ensure videos directory exists
-    videos_dir = _videos_dir()
-    videos_dir.mkdir(parents=True, exist_ok=True)
-
-    dest_path = videos_dir / file.filename
-    if dest_path.exists():
-        raise HTTPException(409, f"Video '{file.filename}' already exists")
-
     try:
-        # Stream the file to disk
-        with open(dest_path, "wb") as f:
-            shutil.copyfileobj(file.file, f)
+        summary = summarize_probe(get_ffmpeg_client().probe_video(name))
+    except WorkerUnavailableError as e:
+        raise public_error(503, "Cannot check the video now (FFmpeg worker unreachable)", e)
+    except RuntimeError as e:
+        raise public_error(400, "Not a valid video file (ffprobe could not read it)", e)
+    duration = summary["container"]["duration_s"]
+    if summary["video"] is None or not duration or duration <= 0:
+        raise HTTPException(400, "Not a valid video file (no video stream or no duration)")
 
-        size = dest_path.stat().st_size
-        return {"filename": file.filename, "size_bytes": size}
-    except Exception as e:
-        # Clean up on error
-        dest_path.unlink(missing_ok=True)
+
+@router.post("/upload")
+def upload_video(file: UploadFile = File(...)) -> dict:
+    """Upload a video for the GUI (P2 Ex 6), stored in /uploads (not /videos).
+
+    /videos is mounted read-only; uploads go to the writable UPLOADS_DIR,
+    which the worker reads after /videos. Plain def: the file is written with
+    blocking I/O in FastAPI's threadpool.
+
+    - 400: not a plain video file name, or not a real video (ffprobe check;
+      the file is deleted)
+    - 409: a video with that name already exists in /videos or /uploads
+    - 413: larger than MAX_VIDEO_UPLOAD_BYTES (200 MB)
+    - 503: the worker is unreachable, so the file cannot be checked
+
+    The file is written under a hidden temporary name (skipped by
+    GET /video/list) and renamed only after the checks, so a failed upload
+    never leaves a file behind.
+    """
+    name = file.filename
+    if not valid_video_name(name) or resolve_video(name, must_exist=False) is None:
+        raise HTTPException(400, "Invalid video file name: use a plain name with a video "
+                                 "extension (.mp4, .mov, .mkv, .avi, .webm, .m4v)")
+    if _video_name_taken(name):
+        raise HTTPException(409, f"A video named '{name}' already exists. "
+                                 "Rename the file and upload it again.")
+
+    base = uploads_dir()
+    tmp = base / f".upload_{uuid.uuid4().hex}{Path(name).suffix.lower()}"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        size = _save_upload(file, tmp)
+        _check_is_video(tmp.name)
+        if _video_name_taken(name):   # the same name finished uploading meanwhile
+            raise HTTPException(409, f"A video named '{name}' already exists. "
+                                     "Rename the file and upload it again.")
+        os.replace(tmp, base / name)
+    except OSError as e:
         raise public_error(500, "Video upload failed", e)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"filename": name, "size_bytes": size}
 
 
 # Job request/response schemas for the GUI
