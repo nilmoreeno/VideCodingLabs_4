@@ -59,8 +59,8 @@ What the agents got wrong: [docs/agent_incidents.md](docs/agent_incidents.md).
 | 1 | Level up your agent | `GET /video/codecs` (first task) | [AI_CONTEXT.md](AI_CONTEXT.md), [before/after](docs/agent_setup_changes.md), [S2 copy](docs/ai_context_s2.md), commands in `.opencode/command/` and `.claude/commands/`, [log](docs/agent_logs/ex01_improved_setup_opencode_log.md) | ✅ Done |
 | 2 | Codec converter (VP8/VP9/H.265/AV1) | `POST /video/encode` | [PROMPTS.md, Ex 2](PROMPTS.md), [incidents](docs/agent_incidents.md), [log](docs/agent_logs/ex02_codecs_encode_opencode_log.md) | ✅ Done |
 | 3 | Codec Wars (VMAF) | `POST /video/encode-compare` | [comparison](docs/exercise3_codec_comparison.md), [table](docs/exercise3_codec_table.md), [chart](docs/exercise3_codec_chart.png), [raw data](docs/evidence_ex03/) | 🟡 Trade-off analysis to be written by the team |
-| 4 | Encoding ladder | `POST /video/ladder` | [ladder + justification](docs/exercise4_ladder.md), [evidence](docs/evidence_ex04/) | 🟡 Justification draft, to be reviewed by the team |
-| 5 | HLS + web player | `POST /video/hls-package`, `/static/player.html` | [HLS doc](docs/exercise5_hls.md), [evidence](docs/evidence_ex05/) (1080p, 4 rungs, stereo) | 🟡 Doc DRAFT to review; player GIF/video missing |
+| 4 | Encoding ladder | `POST /video/ladder` | [ladder + justification](docs/exercise4_ladder.md), [evidence](docs/evidence_ex04/) | ✅ Done (justification with verified sources) |
+| 5 | HLS + web player | `POST /video/hls-package`, `/static/player.html` | [HLS doc](docs/exercise5_hls.md), [evidence](docs/evidence_ex05/) (1080p, 4 rungs, stereo) | 🟡 Doc done; player GIF (`docs/ex05_quality_switch.gif`) missing |
 | 6 | GUI | `GET /gui`, `POST /video/upload`, `/video/job/*`, `GET /video/jobs` | [GUI doc](docs/exercise6_gui.md), [live check](docs/evidence_ex06/live_check.txt), [PROMPTS.md, Ex 6](PROMPTS.md), [log](docs/agent_logs/ex06_gui_opencode_log.md) | 🟡 Works end to end; demo GIF/video missing |
 | 7 |  |  |  | ⬜ Todo |
 | 8 |  |  |  | ⬜ Todo |
