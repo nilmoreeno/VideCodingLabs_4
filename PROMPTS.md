@@ -481,6 +481,18 @@ separate commits.
 
 ---
 
+## Exercise 6 demo video link - Claude Code, 2026-12-23
+
+**Prompt(s):**
+> I made a demo video for exercise 6 but since I cannot upload videos to the github repo I will add a link to the google drive where the video is, this is the link: https://drive.google.com/drive/folders/17yqcIFTwLaDUrXkeAuTmNEsDuLLKCDjm?usp=sharing
+> Add it to the github, maybe in the readme so it is easy to find and update the Readme to do table for exercise 6 which was still pending.
+
+**Verification:**
+- The Drive folder opens without signing in and lists `Video Encoding GUI - Ex 6.mp4`. The agent did not watch the video.
+- Link added to `README.md` (web pages section and Ex 6 row, now Done) and `docs/exercise6_gui.md`. Docs only, no tests run.
+
+---
+
 ## Exercise 7
 
 Agent: **Claude Code** (Opus 5.5), 2026-12-22. Implementing agent; reviewer: Sourcery (GitHub App).

@@ -37,7 +37,8 @@ The HLS player is also on its own page: `http://127.0.0.1:8000/static/player.htm
   [evidence_ex06/live_check.txt](evidence_ex06/live_check.txt)
 - Tests: `tests/test_endpoints.py` (upload, jobs, generic errors, media routes, no HTML built
   from data in the pages).
-- _TODO (human): demo GIF/video of the GUI (upload, encode, ladder, playback) and link it here._
+- Demo video of the GUI, recorded by us (on Google Drive because videos are never committed):
+  [Video Encoding GUI - Ex 6](https://drive.google.com/drive/folders/17yqcIFTwLaDUrXkeAuTmNEsDuLLKCDjm?usp=sharing)
 
 ## Limits
 
