@@ -3170,3 +3170,31 @@ def test_encode_codec_descriptions_match_worker_crf_options():
         for flag, word in (("-preset", "preset"), ("-cpu-used", "cpu-used")):
             if flag in args:
                 assert f"{word} {args[args.index(flag) + 1]}" in text, (codec, text)
+
+
+def test_gui_start_encode_sends_what_the_job_endpoints_accept():
+    """startEncode() in gui.html must match the form fields of both job endpoints.
+
+    The page sent JSON while the endpoints take form fields, so every GUI encode
+    got a 422; the tests above post form data directly and could not see it.
+    """
+    import re
+    from pathlib import Path
+    html = (Path(__file__).resolve().parent.parent / "static" / "gui.html").read_text(encoding="utf-8")
+    body = html.split("async function startEncode()")[1].split("// Jobs list")[0]
+    assert "body: new URLSearchParams(payload)" in body
+    assert "JSON.stringify" not in body and "application/json" not in body
+
+    # payload = { video } plus the fields set in the single / ladder branch
+    assert "let payload = { video };" in body
+    single, ladder = body.split("const btn =")[0].split("} else {")
+    openapi = app.openapi()
+    for path, branch in (("/video/job/encode", single), ("/video/job/ladder", ladder)):
+        assert f"'{path}'" in body
+        sent = {"video"} | set(re.findall(r"payload\.(\w+) =", branch))
+        content = openapi["paths"][path]["post"]["requestBody"]["content"]
+        assert list(content) == ["application/x-www-form-urlencoded"], path
+        schema = openapi["components"]["schemas"][
+            content["application/x-www-form-urlencoded"]["schema"]["$ref"].rsplit("/", 1)[1]]
+        assert sent <= set(schema["properties"]), path
+        assert set(schema["required"]) <= sent, path

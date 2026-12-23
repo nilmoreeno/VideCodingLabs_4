@@ -548,6 +548,14 @@
 
         document.getElementById('sourceVideo').addEventListener('change', updateEncodeButtonState);
 
+        // FastAPI's "detail" is a string, or a list of {loc, msg} for a 422 validation error
+        function errorText(detail, status) {
+            if (Array.isArray(detail)) {
+                return detail.map(d => `${(d.loc || []).slice(1).join('.')}: ${d.msg}`).join('; ');
+            }
+            return detail || `HTTP ${status}`;
+        }
+
         // Start encoding job
         async function startEncode() {
             const video = document.getElementById('sourceVideo').value;
@@ -575,13 +583,13 @@
 
             try {
                 const endpoint = mode === 'single' ? '/video/job/encode' : '/video/job/ladder';
+                // The job endpoints take form fields, not JSON; the browser sets the Content-Type
                 const resp = await fetch(endpoint, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
+                    body: new URLSearchParams(payload)
                 });
                 const data = await resp.json();
-                if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+                if (!resp.ok) throw new Error(errorText(data.detail, resp.status));
 
                 showStatus('encodeStatus', `Job started: ${data.job_id} (${data.status})`);
                 btn.disabled = false;

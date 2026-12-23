@@ -453,6 +453,34 @@ separate commits.
 
 ---
 
+## Exercise 6 fix (GUI encode returned 422) - Claude Code, 2026-12-23
+
+**Prompt(s):**
+> Give me the ffmpeg command to cut a 6-second clip from videos/big_buck_bunny_1080p_h264.mov into demo_upload_bbb.mp4 using the ffmpeg container.
+
+> run it and check the output
+
+> test the upload through the GUI
+
+> yes, fix it and add the test
+
+**Agent log:**
+- [Full Claude Code conversation for the exercise 6 GUI fix](docs/agent_logs/ex06c_gui_encode_fix_claudecode_log.md)
+
+**Verification:**
+- Cause: `startEncode()` in `static/gui.html` sent JSON; `/video/job/encode` and `/video/job/ladder` take form fields.
+- Real page driven in headless Edge: upload OK, duplicate name gives a readable 409, single H.264 encode and
+  H.264 ladder (4/4 rungs) both reach `done` on a 2 s segment, bitrate 10 gives a readable validation message.
+  Playback was not re-tested. Screenshot: `docs/screenshots/ex06_gui_encode_fixed.png`.
+- New test `test_gui_start_encode_sends_what_the_job_endpoints_accept` passes with the fix and fails on the old page.
+  It checks the page source against the OpenAPI form fields; it does not run the JavaScript.
+- Full suite in the API container: 956 passed, 15 skipped, coverage 92 %.
+
+**Manual fixes:**
+- None at the time of writing.
+
+---
+
 ## Exercise 7
 
 Agent: **Claude Code** (Opus 5.5), 2026-12-22. Implementing agent; reviewer: Sourcery (GitHub App).
