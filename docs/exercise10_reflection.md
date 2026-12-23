@@ -1,0 +1,11 @@
+# Exercise 10: Reflection
+
+First of all, in a job, the AI would be treated as a tool to enhance our performance in work, not as an authority with voice in final decisions on our work, meaning that, us, as humans, will be responsible for what the AI did, and we will have the last word on every decision. The AI will do drafts, quick diagnosis, or easy code.
+
+We could use the AI in generating ffmpeg templates, metrics parsers or scripts of graphics, but we would  still have to check every flag, codec and file path ourselves because it can easily make things up or mix versions. It is also useful for debugging when you get a weird error, or for sketching out simple API endpoints and documentation outlines. Basically, anything repetitive where we already know what we want to build, so we save time typing and can focus on the actual engineering.
+
+On the other hand, there are things we would not leave to the AI in a real job, especially when it comes to real trade-offs or final sign-off. In video encoding and streaming, a model cannot tell you if a bitrate ladder actually looks good when the player switches quality, or if there are annoying artifacts in the image. You need a human watching the video and checking the real metrics. We would also not trust it to configure production servers, environment variables, worker URLs or timeouts without testing everything in a real setup first, because it can miss small differences between running things locally and running them in a container or a separate worker. Same with benchmark numbers: if we have not run the test myself on the actual video files, we would never put an AI summary as proof.
+
+Edge cases are another tricky part. Things like partial uploads, memory or disk limits, or path errors between services usually hide in the connection between components. Asking an AI there can sometimes send you in circles with answers that sound very confident but are wrong, when just reading the logs directly solves it faster.
+
+In the end, the waywe would work in a real company is letting AI help with the repetitive work and quick troubleshooting, while keeping humans in charge of testing, watching the outputs, checking the numbers, and taking the final decisions.

@@ -659,10 +659,15 @@ Prompt 3 (sent while the agent was working):
 
 **Prompt(s):**
 
+> I added the final video demo to the drive that is linked in the readme. Make the readme better so you can more intuitively tell that the final video demo, as well as the videos for ex5 and ex6 are there in the linked drive. Also I have written the ex3 analysis, where should I add it? Should I also add it into the drive just in case?
+>
+> I meant the ex10 text not the ex3 text, that one was already uploaded, where shoudl I paste the ex10 text?
+
 **Agent log:**
-- 
+- [Full Claude Code conversation for exercise 10](docs/agent_logs/ex10_final_demo_log.txt)
 
 **Verification:**
+- File names and links in the README "Demo videos" table were read from the Drive folder listing (3 videos: Ex 5, Ex 6, Ex 10). The video contents were not checked by the agent.
 
 **Manual fixes:**
 
